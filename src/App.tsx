@@ -212,6 +212,12 @@ export default function App() {
   const [sendBusy, setSendBusy] = useState(false);
   const [loadingChats, setLoadingChats] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
+  const [notificationPermission, setNotificationPermission] = useState<string>(
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+  );
+  const [notificationSoundEnabled, setNotificationSoundEnabled] = useState(true);
+  const notificationAudioContextRef = useRef<AudioContext | null>(null);
 
   // Search
   const [searchTerm, setSearchTerm] = useState('');
@@ -251,6 +257,54 @@ export default function App() {
   const selectedChatBlocked = Boolean(
     selectedChat && blockedUserIds.includes(selectedChat.partner.id),
   );
+
+  async function enableNotifications() {
+    if (typeof Notification === 'undefined') {
+      setNotificationPermission('unsupported');
+      setNotice('этот браузер не поддерживает системные уведомления');
+      return;
+    }
+    const permission = Notification.permission === 'default'
+      ? await Notification.requestPermission()
+      : Notification.permission;
+    const AudioContextClass = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioContextClass) {
+      try {
+        if (!notificationAudioContextRef.current) notificationAudioContextRef.current = new AudioContextClass();
+        await notificationAudioContextRef.current.resume();
+      } catch (error) {
+        console.warn('audio context unlock:', error);
+      }
+    }
+    setNotificationPermission(permission);
+    if (permission === 'granted') setNotice('системные уведомления включены');
+    else setNotice('разреши уведомления для rhythm в настройках браузера');
+  }
+
+  function playIncomingMessageSound() {
+    if (!notificationSoundEnabled || typeof window === 'undefined') return;
+    const AudioContextClass = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) return;
+    try {
+      const context = notificationAudioContextRef.current ?? new AudioContextClass();
+      notificationAudioContextRef.current = context;
+      if (context.state === 'suspended') void context.resume();
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.type = 'sine';
+      oscillator.frequency.setValueAtTime(740, context.currentTime);
+      oscillator.frequency.setValueAtTime(560, context.currentTime + 0.09);
+      gain.gain.setValueAtTime(0.0001, context.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.12, context.currentTime + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.22);
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + 0.23);
+    } catch (error) {
+      console.warn('notification sound:', error);
+    }
+  }
 
   // Release temporary preview URLs when the preview changes or the component unmounts.
   useEffect(() => {
@@ -734,6 +788,63 @@ export default function App() {
       void supabase.removeChannel(channel);
     };
   }, [session, cleanupExpiredOwnStories, loadStories]);
+
+  // Publish this account's online presence and watch other signed-in accounts.
+  useEffect(() => {
+    if (!session) {
+      setOnlineUserIds([]);
+      return;
+    }
+    const channel = supabase.channel('rhythm-online-presence', {
+      config: { presence: { key: session.user.id } },
+    });
+    channel.on('presence', { event: 'sync' }, () => {
+      const state = channel.presenceState() as Record<string, Array<{ user_id?: string }>>;
+      const ids = Object.values(state).flat().map((meta) => meta.user_id).filter((id): id is string => Boolean(id));
+      setOnlineUserIds([...new Set(ids)]);
+    });
+    channel.subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') {
+        await channel.track({ user_id: session.user.id, online_at: new Date().toISOString() });
+      }
+    });
+    return () => {
+      void supabase.removeChannel(channel);
+      setOnlineUserIds((current) => current.filter((id) => id !== session.user.id));
+    };
+  }, [session]);
+
+  // Listen for incoming messages in every conversation visible to this account.
+  useEffect(() => {
+    if (!session) return;
+    const channel = supabase
+      .channel(`rhythm-incoming-notifications-${session.user.id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
+        const message = payload.new as Message;
+        if (!message || message.sender_id === session.user.id || message.deleted_at) return;
+        const chat = chats.find((item) => item.id === message.conversation_id);
+        const senderName = chat ? displayName(chat.partner) : 'новое сообщение';
+        const body = message.message_type === 'text'
+          ? (message.content || 'сообщение')
+          : message.message_type === 'voice' ? 'голосовое сообщение'
+            : message.message_type === 'video_note' ? 'видеокружок'
+              : message.mime_type === 'image/gif' ? 'GIF' : 'вложение';
+        playIncomingMessageSound();
+        setNotice(`${senderName}: ${body}`);
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          const notification = new Notification(senderName, { body, tag: `rhythm-${message.id}` });
+          notification.onclick = () => {
+            window.focus();
+            setActivePage('chats');
+            setSelectedChatId(message.conversation_id);
+            setMobileChatOpen(true);
+            notification.close();
+          };
+        }
+      })
+      .subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [session, chats, notificationSoundEnabled]);
 
   // Realtime updates for the selected conversation.
   useEffect(() => {
@@ -2034,10 +2145,21 @@ export default function App() {
                   <strong>{displayName(selectedChat.partner)}</strong>
                   <span>@{selectedChat.partner.username}</span>
                 </div>
-                <div className="chat-header-status">
-                  <span />личный диалог
+                <div className={`chat-header-status ${onlineUserIds.includes(selectedChat.partner.id) ? 'is-online' : 'is-offline'}`}>
+                  <span />{onlineUserIds.includes(selectedChat.partner.id) ? 'в сети' : 'не в сети'}
                 </div>
                 <div className="chat-header-actions">
+                  <button
+                    type="button"
+                    className={`chat-action-button notification-action ${notificationPermission === 'granted' ? 'enabled' : ''}`}
+                    onClick={() => {
+                      if (notificationPermission === 'granted') setNotificationSoundEnabled((value) => !value);
+                      else void enableNotifications();
+                    }}
+                    title={notificationPermission === 'granted' ? `системные уведомления включены; звук ${notificationSoundEnabled ? 'включён' : 'выключен'}` : 'разрешить системные уведомления'}
+                  >
+                    {notificationPermission === 'granted' ? (notificationSoundEnabled ? 'уведомления: вкл.' : 'звук: выкл.') : 'включить уведомления'}
+                  </button>
                   <button
                     type="button"
                     className={`chat-action-button ${selectedChatBlocked ? 'unblock' : 'block'}`}
@@ -2107,18 +2229,11 @@ export default function App() {
                           key={message.id}
                           id={`rhythm-message-${message.id}`}
                         >
-                          <div className="message-bubble">
-                            <div className="message-bubble-tools">
-                              <button
-                                type="button"
-                                className={`pin-message-button ${pinnedMessages.some((item) => item.id === message.id) ? 'is-pinned' : ''}`}
-                                disabled={pinBusyId === message.id}
-                                onClick={() => void toggleMessagePin(message)}
-                                title={pinnedMessages.some((item) => item.id === message.id) ? 'открепить сообщение' : 'закрепить сообщение'}
-                              >
-                                {pinnedMessages.some((item) => item.id === message.id) ? 'закреплено' : 'закрепить'}
-                              </button>
-                            </div>
+                          <div
+                            className={`message-bubble ${pinnedMessages.some((item) => item.id === message.id) ? 'message-is-pinned' : ''}`}
+                            onDoubleClick={() => { if (pinBusyId !== message.id) void toggleMessagePin(message); }}
+                            title="двойное нажатие: закрепить или открепить"
+                          >
                             {message.message_type === 'text' ? (
                               <p>{message.content}</p>
                             ) : (
@@ -2144,16 +2259,6 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <RecorderControls
-                    conversationId={selectedChat.id}
-                    userId={session.user.id}
-                    disabled={sendBusy}
-                    onSent={() => {
-                      void loadMessages(selectedChat.id);
-                      void loadChats(session.user.id);
-                    }}
-                  />
-
                   <form
                     className="composer"
                     onSubmit={(event) => {
@@ -2161,6 +2266,15 @@ export default function App() {
                       void sendMessage();
                     }}
                   >
+                    <RecorderControls
+                      conversationId={selectedChat.id}
+                      userId={session.user.id}
+                      disabled={sendBusy}
+                      onSent={() => {
+                        void loadMessages(selectedChat.id);
+                        void loadChats(session.user.id);
+                      }}
+                    />
                     <GifUploadButton
                       conversationId={selectedChat.id}
                       userId={session.user.id}
@@ -2801,11 +2915,11 @@ export function RecorderControls({
         </div>
       ) : (
         <>
-          <button type="button" className="media-tool-button" disabled={disabled || busy} onClick={() => void startRecording('voice')}>
-            {busy ? 'отправка...' : '♫ голосовое'}
+          <button type="button" className="media-tool-button media-tool-icon" aria-label="записать голосовое сообщение" title="голосовое сообщение" disabled={disabled || busy} onClick={() => void startRecording('voice')}>
+            {busy ? '…' : '♫'}
           </button>
-          <button type="button" className="media-tool-button" disabled={disabled || busy} onClick={() => void startRecording('video_note')}>
-            ◉ видеокружок
+          <button type="button" className="media-tool-button media-tool-icon" aria-label="записать видеокружок" title="видеокружок" disabled={disabled || busy} onClick={() => void startRecording('video_note')}>
+            ◉
           </button>
         </>
       )}
@@ -2899,9 +3013,14 @@ export function CallCenter({
   }, [userId]);
 
   const createPeer = useCallback((callId: string, targetId: string, stream: MediaStream) => {
-    const pc = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-    });
+    const turnUrls = (import.meta.env.VITE_TURN_URLS as string | undefined)?.split(',').map((url) => url.trim()).filter(Boolean) ?? [];
+    const turnUsername = import.meta.env.VITE_TURN_USERNAME as string | undefined;
+    const turnCredential = import.meta.env.VITE_TURN_CREDENTIAL as string | undefined;
+    const iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+    if (turnUrls.length && turnUsername && turnCredential) {
+      iceServers.push({ urls: turnUrls, username: turnUsername, credential: turnCredential });
+    }
+    const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'all' });
 
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
@@ -3207,11 +3326,11 @@ export function CallCenter({
     <>
       {canCall && !activeCall && !incoming && (
         <div className="call-launcher">
-          <button type="button" disabled={callBusy} onClick={() => void startCall('audio')}>
-            {callBusy ? 'подождите...' : 'телефон'}
+          <button type="button" aria-label="аудиозвонок" title="аудиозвонок" disabled={callBusy} onClick={() => void startCall('audio')}>
+            {callBusy ? '…' : '📞'}
           </button>
-          <button type="button" disabled={callBusy} onClick={() => void startCall('video')}>
-            видео
+          <button type="button" aria-label="видеозвонок" title="видеозвонок" disabled={callBusy} onClick={() => void startCall('video')}>
+            🎥
           </button>
         </div>
       )}
@@ -3879,12 +3998,15 @@ export function RhythmCommunity({
                 )}
                 <div className="community-message-list">
                   {groupMessages.map((message) => (
-                    <article className={`community-message ${message.sender_id === userId ? 'mine' : ''}`} key={message.id} id={`rhythm-group-message-${message.id}`}>
+                    <article
+                      className={`community-message ${message.sender_id === userId ? 'mine' : ''} ${groupPinnedMessages.some((item) => item.id === message.id) ? 'message-is-pinned' : ''}`}
+                      key={message.id}
+                      id={`rhythm-group-message-${message.id}`}
+                      onDoubleClick={() => { if (groupPinBusyId !== message.id) void toggleGroupPin(message); }}
+                      title="двойное нажатие: закрепить или открепить"
+                    >
                       <div className="community-message-meta">
                         {message.sender_id === userId ? 'ты' : 'участник'} · {formatDate(message.created_at)}
-                        <button type="button" className={`community-pin-button ${groupPinnedMessages.some((item) => item.id === message.id) ? 'is-pinned' : ''}`} disabled={groupPinBusyId === message.id} onClick={() => void toggleGroupPin(message)}>
-                          {groupPinnedMessages.some((item) => item.id === message.id) ? 'открепить' : 'закрепить'}
-                        </button>
                       </div>
                       {message.message_type === 'text' ? <p>{message.content}</p> : <CommunityAttachment message={message} />}
                     </article>
@@ -3892,8 +4014,8 @@ export function RhythmCommunity({
                   {!groupMessages.length && <p className="community-muted centered">здесь пока нет сообщений. начни общение.</p>}
                   <div ref={groupEndRef} />
                 </div>
-                <RecorderControls conversationId={currentGroup.id} userId={userId} disabled={busy} onSent={() => void loadGroupMessages(currentGroup.id)} />
                 <form className="community-composer" onSubmit={(event) => void sendGroupMessage(event)}>
+                  <RecorderControls conversationId={currentGroup.id} userId={userId} disabled={busy} onSent={() => void loadGroupMessages(currentGroup.id)} />
                   <GifUploadButton conversationId={currentGroup.id} userId={userId} disabled={busy} onSent={() => void loadGroupMessages(currentGroup.id)} />
                   <textarea value={composer} onChange={(event) => setComposer(event.target.value)} placeholder="сообщение в группу..." rows={1} />
                   <button type="submit" disabled={busy || !composer.trim()}>отправить</button>
