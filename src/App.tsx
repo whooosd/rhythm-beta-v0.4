@@ -1,0 +1,3965 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { supabase } from './utils/supabase';
+import './App.css';
+
+type Profile = {
+  id: string;
+  username: string;
+  display_name: string;
+  bio: string;
+  avatar_url: string | null;
+};
+
+type Message = {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  content: string;
+  message_type: string;
+  created_at: string;
+  deleted_at: string | null;
+  media_path?: string | null;
+  mime_type?: string | null;
+  file_size?: number | null;
+  duration_seconds?: number | null;
+};
+
+type Membership = {
+  conversation_id: string;
+  user_id: string;
+};
+
+type Conversation = {
+  id: string;
+  kind: string;
+  created_at: string;
+};
+
+type Chat = {
+  id: string;
+  created_at: string;
+  partner: Profile;
+  lastMessage: Message | null;
+};
+
+type PinnedMessage = Message & { pinned_at: string };
+
+type StoryEntry = {
+  id: string;
+  user_id: string;
+  media_type: 'image' | 'video';
+  media_path: string;
+  caption: string;
+  duration_seconds: number | null;
+  duration_hours: 24 | 48;
+  created_at: string;
+  expires_at: string;
+  author: Profile;
+  mediaUrl: string | null;
+};
+
+type Page = 'chats' | 'search' | 'profile' | 'community';
+type AuthMode = 'login' | 'register';
+type CommunityTarget = {
+  section: 'groups' | 'channels';
+  groupId?: string | null;
+  channelId?: string | null;
+};
+
+function displayName(profile?: Profile | null) {
+  if (!profile) return 'пользователь';
+  if (profile.display_name && profile.display_name !== 'user') {
+    return profile.display_name;
+  }
+  return profile.username || 'пользователь';
+}
+
+function initials(profile?: Profile | null) {
+  return displayName(profile).slice(0, 1).toUpperCase();
+}
+
+function formatTime(value?: string | null) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+function avatarSource(value?: string | null) {
+  if (!value) return undefined;
+  if (/^https?:\/\//i.test(value)) return value;
+  return supabase.storage.from('avatars').getPublicUrl(value).data.publicUrl;
+}
+
+function avatarObjectPath(value?: string | null) {
+  if (!value) return null;
+  const publicMarker = '/storage/v1/object/public/avatars/';
+  const signedMarker = '/storage/v1/object/sign/avatars/';
+  const marker = value.includes(publicMarker)
+    ? publicMarker
+    : value.includes(signedMarker)
+      ? signedMarker
+      : null;
+
+  if (marker) {
+    const start = value.indexOf(marker) + marker.length;
+    return decodeURIComponent(value.slice(start).split('?')[0]);
+  }
+
+  return /^https?:\/\//i.test(value) ? null : value;
+}
+
+async function makeSquareAvatar(file: File, zoom: number): Promise<Blob> {
+  const bitmap = await createImageBitmap(file);
+  const cropSize = Math.min(bitmap.width, bitmap.height) / zoom;
+  const sourceX = (bitmap.width - cropSize) / 2;
+  const sourceY = (bitmap.height - cropSize) / 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+
+  const context = canvas.getContext('2d');
+  if (!context) {
+    bitmap.close();
+    throw new Error('не удалось подготовить изображение');
+  }
+
+  context.drawImage(
+    bitmap,
+    sourceX,
+    sourceY,
+    cropSize,
+    cropSize,
+    0,
+    0,
+    512,
+    512,
+  );
+  bitmap.close();
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('не удалось обработать изображение'));
+      },
+      'image/webp',
+      0.9,
+    );
+  });
+}
+
+function Avatar({
+  profile,
+  large = false,
+}: {
+  profile?: Profile | null;
+  large?: boolean;
+}) {
+  const src = avatarSource(profile?.avatar_url);
+
+  if (src) {
+    return (
+      <img
+        className={`avatar ${large ? 'avatar-large' : ''}`}
+        src={src}
+        alt={displayName(profile)}
+      />
+    );
+  }
+
+  return (
+    <div className={`avatar avatar-fallback ${large ? 'avatar-large' : ''}`}>
+      {initials(profile)}
+    </div>
+  );
+}
+
+export default function App() {
+  // Authentication
+  const [session, setSession] = useState<Session | null>(null);
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authUsername, setAuthUsername] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMessage, setAuthMessage] = useState('');
+
+  // Account profile
+  const [myProfile, setMyProfile] = useState<Profile | null>(null);
+  const [editUsername, setEditUsername] = useState('');
+  const [editDisplayName, setEditDisplayName] = useState('');
+  const [editBio, setEditBio] = useState('');
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileMessage, setProfileMessage] = useState('');
+
+  // Avatar editor
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const [avatarZoom, setAvatarZoom] = useState(1);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  // Chats and messages
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [draft, setDraft] = useState('');
+  const [sendBusy, setSendBusy] = useState(false);
+  const [loadingChats, setLoadingChats] = useState(false);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+
+  // Search
+  const [searchTerm, setSearchTerm] = useState('');
+  const [searchResults, setSearchResults] = useState<Profile[]>([]);
+  const [searchBusy, setSearchBusy] = useState(false);
+
+  // Navigation and notices
+  const [activePage, setActivePage] = useState<Page>('chats');
+  const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [pinnedMessages, setPinnedMessages] = useState<PinnedMessage[]>([]);
+  const [pinBusyId, setPinBusyId] = useState<string | null>(null);
+  const [sidebarGroups, setSidebarGroups] = useState<GroupSummary[]>([]);
+  const [sidebarChannels, setSidebarChannels] = useState<ChannelSummary[]>([]);
+  const [showAddChatMenu, setShowAddChatMenu] = useState(false);
+  const [communityTarget, setCommunityTarget] = useState<CommunityTarget>({ section: 'groups' });
+
+  // Personal blocks (never a platform-wide ban).
+  const [blockedUserIds, setBlockedUserIds] = useState<string[]>([]);
+  const [blockedProfiles, setBlockedProfiles] = useState<Profile[]>([]);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
+  const [chatActionBusy, setChatActionBusy] = useState(false);
+
+  // Stories with an individually selected 24h or 48h lifetime.
+  const [storyItems, setStoryItems] = useState<StoryEntry[]>([]);
+  const [storyComposerOpen, setStoryComposerOpen] = useState(false);
+  const [storyFile, setStoryFile] = useState<File | null>(null);
+  const [storyCaption, setStoryCaption] = useState('');
+  const [storyDurationHours, setStoryDurationHours] = useState<24 | 48>(24);
+  const [storyBusy, setStoryBusy] = useState(false);
+  const [storyViewer, setStoryViewer] = useState<StoryEntry | null>(null);
+  const storyFileRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const selectedChat =
+    chats.find((chat) => chat.id === selectedChatId) ?? null;
+  const selectedChatBlocked = Boolean(
+    selectedChat && blockedUserIds.includes(selectedChat.partner.id),
+  );
+
+  // Release temporary preview URLs when the preview changes or the component unmounts.
+  useEffect(() => {
+    if (!avatarPreview) return;
+    return () => URL.revokeObjectURL(avatarPreview);
+  }, [avatarPreview]);
+
+  // Restore the saved authentication session.
+  useEffect(() => {
+    let active = true;
+
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) setAuthMessage(error.message);
+      setSession(data.session);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Load the current user's profile.
+  const loadMyProfile = useCallback(async (userId: string) => {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('id, username, display_name, bio, avatar_url')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (error) {
+      setNotice(`ошибка загрузки профиля: ${error.message}`);
+      return;
+    }
+
+    setMyProfile((data as Profile | null) ?? null);
+  }, []);
+
+  // Keep edit fields synchronized with the latest saved profile.
+  useEffect(() => {
+    if (!myProfile) return;
+    setEditUsername(myProfile.username);
+    setEditDisplayName(myProfile.display_name);
+    setEditBio(myProfile.bio ?? '');
+  }, [myProfile]);
+
+  // Load conversations and their other participants.
+  const loadChats = useCallback(async (userId: string) => {
+    setLoadingChats(true);
+
+    try {
+      const { data: membershipData, error: membershipError } =
+        await supabase
+          .from('conversation_members')
+          .select('conversation_id, user_id')
+          .eq('user_id', userId);
+
+      if (membershipError) throw membershipError;
+
+      const memberships = (membershipData ?? []) as Membership[];
+      const conversationIds = [
+        ...new Set(memberships.map((item) => item.conversation_id)),
+      ];
+
+      if (conversationIds.length === 0) {
+        setChats([]);
+        setSelectedChatId(null);
+        return;
+      }
+
+      const { data: conversationData, error: conversationError } =
+        await supabase
+          .from('conversations')
+          .select('id, kind, created_at')
+          .in('id', conversationIds)
+          .eq('kind', 'direct');
+
+      if (conversationError) throw conversationError;
+
+      const conversations = (conversationData ?? []) as Conversation[];
+      const directIds = conversations.map((item) => item.id);
+
+      if (directIds.length === 0) {
+        setChats([]);
+        setSelectedChatId(null);
+        return;
+      }
+
+      const { data: memberData, error: memberError } = await supabase
+        .from('conversation_members')
+        .select('conversation_id, user_id')
+        .in('conversation_id', directIds);
+
+      if (memberError) throw memberError;
+
+      const members = (memberData ?? []) as Membership[];
+      const partnerIds = [
+        ...new Set(
+          members
+            .filter((member) => member.user_id !== userId)
+            .map((member) => member.user_id),
+        ),
+      ];
+
+      if (partnerIds.length === 0) {
+        setChats([]);
+        setSelectedChatId(null);
+        return;
+      }
+
+      const { data: profileData, error: profileError } = await supabase
+        .from('profiles')
+        .select('id, username, display_name, bio, avatar_url')
+        .in('id', partnerIds);
+
+      if (profileError) throw profileError;
+
+      const profiles = (profileData ?? []) as Profile[];
+      const profileMap = new Map(
+        profiles.map((profile) => [profile.id, profile]),
+      );
+
+      const { data: messageData, error: messageError } = await supabase
+        .from('messages')
+        .select(
+          'id, conversation_id, sender_id, content, message_type, created_at, deleted_at, media_path, mime_type, file_size, duration_seconds',
+        )
+        .in('conversation_id', directIds)
+        .is('deleted_at', null)
+        .order('created_at', { ascending: false })
+        .limit(500);
+
+      if (messageError) throw messageError;
+
+      const latestMessages = new Map<string, Message>();
+      for (const message of (messageData ?? []) as Message[]) {
+        if (!latestMessages.has(message.conversation_id)) {
+          latestMessages.set(message.conversation_id, message);
+        }
+      }
+
+      const chatList: Chat[] = conversations
+        .map((conversation) => {
+          const partnerMembership = members.find(
+            (member) =>
+              member.conversation_id === conversation.id &&
+              member.user_id !== userId,
+          );
+
+          if (!partnerMembership) return null;
+          const partner = profileMap.get(partnerMembership.user_id);
+          if (!partner) return null;
+
+          return {
+            id: conversation.id,
+            created_at: conversation.created_at,
+            partner,
+            lastMessage: latestMessages.get(conversation.id) ?? null,
+          };
+        })
+        .filter((chat): chat is Chat => chat !== null)
+        .sort((a, b) => {
+          const timeA = a.lastMessage?.created_at ?? a.created_at;
+          const timeB = b.lastMessage?.created_at ?? b.created_at;
+          return new Date(timeB).getTime() - new Date(timeA).getTime();
+        });
+
+      setChats(chatList);
+      setSelectedChatId((current) => {
+        if (current && chatList.some((chat) => chat.id === current)) {
+          return current;
+        }
+        return chatList[0]?.id ?? null;
+      });
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : 'не удалось загрузить список чатов',
+      );
+    } finally {
+      setLoadingChats(false);
+    }
+  }, []);
+
+  // Load groups and channels into the main chats list.
+  const loadSidebarCommunities = useCallback(async (userId: string) => {
+    try {
+      const { data: memberships, error: membershipError } = await supabase
+        .from('conversation_members')
+        .select('conversation_id, role')
+        .eq('user_id', userId);
+      if (membershipError) throw membershipError;
+
+      const groupIds = [...new Set((memberships ?? []).map((row: { conversation_id: string }) => row.conversation_id))];
+      if (groupIds.length) {
+        const { data: groupRows, error: groupError } = await supabase
+          .from('conversations')
+          .select('id, title, created_at')
+          .in('id', groupIds)
+          .eq('kind', 'group')
+          .order('created_at', { ascending: false });
+        if (groupError) throw groupError;
+
+        const rows = groupRows ?? [];
+        const { data: memberRows, error: memberError } = rows.length
+          ? await supabase.from('conversation_members').select('conversation_id').in('conversation_id', rows.map((row: { id: string }) => row.id))
+          : { data: [], error: null };
+        if (memberError) throw memberError;
+
+        const counts = new Map<string, number>();
+        for (const row of memberRows ?? []) {
+          counts.set(row.conversation_id, (counts.get(row.conversation_id) ?? 0) + 1);
+        }
+
+        setSidebarGroups(rows.map((row: { id: string; title: string | null; created_at: string }) => ({
+          id: row.id,
+          title: row.title ?? 'группа без названия',
+          created_at: row.created_at,
+          memberCount: counts.get(row.id) ?? 0,
+          myRole: ((memberships ?? []).find((membership: { conversation_id: string; role?: string }) => membership.conversation_id === row.id)?.role ?? 'member') as GroupSummary['myRole'],
+        })));
+      } else {
+        setSidebarGroups([]);
+      }
+
+      const { data: channelRows, error: channelError } = await supabase
+        .from('channels')
+        .select('id, title, slug, description, owner_id, is_public')
+        .order('created_at', { ascending: false });
+      if (channelError) throw channelError;
+
+      const rows = channelRows ?? [];
+      const { data: channelMemberships, error: channelMembershipError } = rows.length
+        ? await supabase
+            .from('channel_members')
+            .select('channel_id')
+            .eq('user_id', userId)
+            .in('channel_id', rows.map((row: { id: string }) => row.id))
+        : { data: [], error: null };
+      if (channelMembershipError) throw channelMembershipError;
+
+      const joinedIds = new Set((channelMemberships ?? []).map((row: { channel_id: string }) => row.channel_id));
+      setSidebarChannels(rows.map((row: Omit<ChannelSummary, 'joined'>) => ({
+        ...row,
+        joined: joinedIds.has(row.id) || row.owner_id === userId,
+      })));
+    } catch (error) {
+      setNotice(error instanceof Error ? `не удалось обновить список групп и каналов: ${error.message}` : 'не удалось обновить группы и каналы');
+    }
+  }, []);
+
+  // Load only blocks made by this account. These are personal blocks, not bans.
+  const loadBlockedUsers = useCallback(async (userId: string) => {
+    const { data: rows, error } = await supabase
+      .from('user_blocks')
+      .select('blocked_id')
+      .eq('blocker_id', userId);
+    if (error) throw error;
+
+    const ids: string[] = Array.from(new Set<string>(
+      ((rows ?? []) as Array<{ blocked_id: string }>).map((row) => row.blocked_id),
+    ));
+    setBlockedUserIds(ids);
+
+    if (!ids.length) {
+      setBlockedProfiles([]);
+      return;
+    }
+
+    const { data: profiles, error: profileError } = await supabase
+      .from('profiles')
+      .select('id, username, display_name, bio, avatar_url')
+      .in('id', ids);
+    if (profileError) throw profileError;
+    setBlockedProfiles((profiles ?? []) as Profile[]);
+  }, []);
+
+  // Clean up this account's expired stories through the Storage API.
+  // Supabase Storage objects must not be deleted by issuing SQL against storage.objects.
+  const cleanupExpiredOwnStories = useCallback(async (userId: string) => {
+    const { data: expiredRows, error } = await supabase
+      .from('stories')
+      .select('id, media_path')
+      .eq('user_id', userId)
+      .lte('expires_at', new Date().toISOString());
+    if (error) throw error;
+
+    const rows = (expiredRows ?? []) as Array<{ id: string; media_path: string }>;
+    if (!rows.length) return;
+
+    const paths = rows.map((row) => row.media_path).filter(Boolean);
+    if (paths.length) {
+      const { error: storageError } = await supabase.storage
+        .from('story-media')
+        .remove(paths);
+      if (storageError) throw storageError;
+    }
+
+    const { error: deleteError } = await supabase
+      .from('stories')
+      .delete()
+      .eq('user_id', userId)
+      .in('id', rows.map((row) => row.id));
+    if (deleteError) throw deleteError;
+  }, []);
+
+  // Load active stories and signed media URLs. Expired stories are excluded by RLS and this query.
+  const loadStories = useCallback(async () => {
+    const { data: rows, error } = await supabase
+      .from('stories')
+      .select('id, user_id, media_type, media_path, caption, duration_seconds, duration_hours, created_at, expires_at')
+      .gt('expires_at', new Date().toISOString())
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw error;
+
+    const storyRows = rows ?? [];
+    if (!storyRows.length) {
+      setStoryItems([]);
+      return;
+    }
+
+    const userIds = [...new Set(storyRows.map((row: { user_id: string }) => row.user_id))];
+    const { data: profiles, error: profileError } = await supabase
+      .from('profiles')
+      .select('id, username, display_name, bio, avatar_url')
+      .in('id', userIds);
+    if (profileError) throw profileError;
+
+    const profileMap = new Map<string, Profile>(
+      ((profiles ?? []) as Profile[]).map((profile) => [profile.id, profile]),
+    );
+
+    const mapped = await Promise.all(storyRows.map(async (row: any) => {
+      const remainingSeconds = Math.max(
+        1,
+        Math.floor((new Date(row.expires_at).getTime() - Date.now()) / 1000),
+      );
+      const { data: signed } = await supabase.storage
+        .from('story-media')
+        .createSignedUrl(row.media_path, Math.min(3600, remainingSeconds));
+      const author = profileMap.get(row.user_id);
+      if (!author) return null;
+      return {
+        ...row,
+        author,
+        mediaUrl: signed?.signedUrl ?? null,
+        duration_hours: Number(row.duration_hours) === 48 ? 48 : 24,
+      } as StoryEntry;
+    }));
+
+    setStoryItems(mapped.filter((item): item is StoryEntry => item !== null));
+  }, []);
+
+  // Load messages for the selected conversation.
+  const loadMessages = useCallback(async (conversationId: string) => {
+    setLoadingMessages(true);
+
+    try {
+      const { data, error } = await supabase
+        .from('messages')
+        .select(
+          'id, conversation_id, sender_id, content, message_type, created_at, deleted_at, media_path, mime_type, file_size, duration_seconds',
+        )
+        .eq('conversation_id', conversationId)
+        .is('deleted_at', null)
+        .order('created_at', { ascending: true })
+        .limit(100);
+
+      if (error) throw error;
+      setMessages((data ?? []) as Message[]);
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `ошибка загрузки сообщений: ${error.message}`
+          : 'не удалось загрузить сообщения',
+      );
+    } finally {
+      setLoadingMessages(false);
+    }
+  }, []);
+
+  const loadPinnedMessages = useCallback(async (conversationId: string) => {
+    setPinnedMessages([]);
+    const { data: pins, error: pinError } = await supabase
+      .from('conversation_pins')
+      .select('message_id, pinned_at')
+      .eq('conversation_id', conversationId)
+      .order('pinned_at', { ascending: false })
+      .limit(10);
+
+    if (pinError) {
+      setPinnedMessages([]);
+      setNotice(`закрепы пока не настроены: ${pinError.message}`);
+      return;
+    }
+
+    const pinRows = pins ?? [];
+    if (!pinRows.length) {
+      setPinnedMessages([]);
+      return;
+    }
+
+    const { data: rows, error: messageError } = await supabase
+      .from('messages')
+      .select('id, conversation_id, sender_id, content, message_type, created_at, deleted_at, media_path, mime_type, file_size, duration_seconds')
+      .in('id', pinRows.map((pin: { message_id: string }) => pin.message_id))
+      .is('deleted_at', null);
+
+    if (messageError) {
+      setNotice(`не удалось загрузить закреплённые сообщения: ${messageError.message}`);
+      return;
+    }
+
+    const messageMap = new Map<string, Message>((((rows ?? []) as Message[]).map((message) => [message.id, message] as [string, Message])));
+    setPinnedMessages(pinRows
+      .map((pin: { message_id: string; pinned_at: string }) => {
+        const message = messageMap.get(pin.message_id);
+        return message ? { ...message, pinned_at: pin.pinned_at } : null;
+      })
+      .filter((message: PinnedMessage | null): message is PinnedMessage => Boolean(message)));
+  }, []);
+
+  // Load account data after login.
+  useEffect(() => {
+    if (!session) {
+      setMyProfile(null);
+      setChats([]);
+      setMessages([]);
+      setPinnedMessages([]);
+      setSelectedChatId(null);
+      setMobileChatOpen(false);
+      setSidebarGroups([]);
+      setSidebarChannels([]);
+      setBlockedUserIds([]);
+      setBlockedProfiles([]);
+      setStoryItems([]);
+      setAvatarFile(null);
+      setAvatarPreview(null);
+      return;
+    }
+
+    void loadMyProfile(session.user.id);
+    void loadChats(session.user.id);
+    void loadSidebarCommunities(session.user.id);
+    void loadBlockedUsers(session.user.id).catch((error) => {
+      setNotice(makeError(error, 'не удалось загрузить личный список блокировок'));
+    });
+    void cleanupExpiredOwnStories(session.user.id)
+      .catch((error) => console.warn('expired story cleanup:', makeError(error, 'cleanup failed')))
+      .then(() => loadStories())
+      .catch((error) => setNotice(makeError(error, 'не удалось загрузить истории')));
+  }, [session, loadMyProfile, loadChats, loadSidebarCommunities, loadBlockedUsers, cleanupExpiredOwnStories, loadStories]);
+
+  // Keep stories fresh while the app remains open and remove this user's expired uploads.
+  useEffect(() => {
+    if (!session) return;
+    const refreshStories = () => {
+      void cleanupExpiredOwnStories(session.user.id)
+        .catch((error) => console.warn('expired story cleanup:', makeError(error, 'cleanup failed')))
+        .then(() => loadStories())
+        .catch((error) => setNotice(makeError(error, 'не удалось обновить истории')));
+    };
+    const channel = supabase
+      .channel(`rhythm-stories-${session.user.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stories' }, () => {
+        void loadStories();
+      })
+      .subscribe();
+    const refresh = window.setInterval(refreshStories, 60_000);
+    return () => {
+      window.clearInterval(refresh);
+      void supabase.removeChannel(channel);
+    };
+  }, [session, cleanupExpiredOwnStories, loadStories]);
+
+  // Realtime updates for the selected conversation.
+  useEffect(() => {
+    if (!session || !selectedChatId) {
+      setMessages([]);
+      setPinnedMessages([]);
+      return;
+    }
+
+    void loadMessages(selectedChatId);
+    void loadPinnedMessages(selectedChatId);
+
+    const channel = supabase
+      .channel(`rhythm-messages-${selectedChatId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'messages',
+          filter: `conversation_id=eq.${selectedChatId}`,
+        },
+        () => {
+          void loadMessages(selectedChatId);
+          void loadChats(session.user.id);
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'conversation_pins',
+          filter: `conversation_id=eq.${selectedChatId}`,
+        },
+        () => void loadPinnedMessages(selectedChatId),
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [session, selectedChatId, loadMessages, loadChats, loadPinnedMessages]);
+
+  // Realtime updates for conversation membership.
+  useEffect(() => {
+    if (!session) return;
+
+    const channel = supabase
+      .channel(`rhythm-members-${session.user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'conversation_members',
+          filter: `user_id=eq.${session.user.id}`,
+        },
+        () => {
+          void loadChats(session.user.id);
+          void loadSidebarCommunities(session.user.id);
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [session, loadChats, loadSidebarCommunities]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  // Registration and login.
+  async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthMessage('');
+
+    try {
+      if (authMode === 'register') {
+        const cleanUsername = authUsername.trim().toLowerCase();
+        if (!/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
+          throw new Error(
+            'username должен содержать 3–24 символа: латинские буквы, цифры или _',
+          );
+        }
+
+        const { data, error } = await supabase.auth.signUp({
+          email: authEmail.trim(),
+          password: authPassword,
+          options: { data: { username: cleanUsername } },
+        });
+
+        if (error) throw error;
+        setAuthMessage(
+          data.session
+            ? 'аккаунт создан. добро пожаловать в rhythm.'
+            : 'проверь почту и подтверди адрес, чтобы войти.',
+        );
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: authEmail.trim(),
+          password: authPassword,
+        });
+        if (error) throw error;
+        setAuthMessage('вход выполнен.');
+      }
+    } catch (error) {
+      setAuthMessage(
+        error instanceof Error ? error.message : 'ошибка авторизации',
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  // Search users by username.
+  async function searchUsers() {
+    const term = searchTerm.trim().replace(/^@/, '').toLowerCase();
+
+    if (!term || !session) {
+      setSearchResults([]);
+      return;
+    }
+
+    setSearchBusy(true);
+    setNotice('');
+
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, username, display_name, bio, avatar_url')
+        .ilike('username', `${term}%`)
+        .neq('id', session.user.id)
+        .limit(15);
+
+      if (error) throw error;
+      setSearchResults((data ?? []) as Profile[]);
+    } catch (error) {
+      setSearchResults([]);
+      setNotice(
+        error instanceof Error
+          ? `ошибка поиска: ${error.message}`
+          : 'не удалось выполнить поиск',
+      );
+    } finally {
+      setSearchBusy(false);
+    }
+  }
+
+  // Create or open a direct conversation.
+  async function openDirectChat(profile: Profile) {
+    if (!session) return;
+    setNotice('');
+
+    const { data, error } = await supabase.rpc(
+      'create_direct_conversation',
+      { other_user: profile.id },
+    );
+
+    if (error) {
+      setNotice(`не удалось открыть диалог: ${error.message}`);
+      return;
+    }
+
+    const conversationId = data as string;
+    setActivePage('chats');
+    setSelectedChatId(conversationId);
+    setMobileChatOpen(true);
+    setSearchTerm('');
+    setSearchResults([]);
+
+    await loadChats(session.user.id);
+    setSelectedChatId(conversationId);
+    await loadMessages(conversationId);
+  }
+
+  // Toggle a personal block for the selected direct-chat partner.
+  async function toggleSelectedUserBlock() {
+    if (!selectedChat || privacyBusy) return;
+    setPrivacyBusy(true);
+    setNotice('');
+    const isBlocked = blockedUserIds.includes(selectedChat.partner.id);
+    const { error } = await supabase.rpc(
+      isBlocked ? 'unblock_user' : 'block_user',
+      { p_other_user: selectedChat.partner.id },
+    );
+    if (error) {
+      setNotice(`не удалось ${isBlocked ? 'разблокировать' : 'заблокировать'} пользователя: ${error.message}`);
+    } else {
+      await loadBlockedUsers(session!.user.id);
+      setNotice(isBlocked
+        ? 'пользователь разблокирован только в твоём аккаунте'
+        : 'пользователь заблокирован только в твоём аккаунте');
+    }
+    setPrivacyBusy(false);
+  }
+
+  async function unblockUser(userId: string) {
+    if (privacyBusy) return;
+    setPrivacyBusy(true);
+    const { error } = await supabase.rpc('unblock_user', { p_other_user: userId });
+    if (error) {
+      setProfileMessage(`не удалось разблокировать пользователя: ${error.message}`);
+    } else {
+      await loadBlockedUsers(session!.user.id);
+      setProfileMessage('пользователь разблокирован');
+    }
+    setPrivacyBusy(false);
+  }
+
+  // Remove only this account from a direct conversation. The other participant keeps their copy.
+  async function deleteSelectedChat() {
+    if (!selectedChatId || chatActionBusy) return;
+    if (!window.confirm('удалить этот чат только у себя? у собеседника переписка останется.')) return;
+    setChatActionBusy(true);
+    const { error } = await supabase.rpc('delete_conversation_for_me', {
+      p_conversation_id: selectedChatId,
+    });
+    if (error) {
+      setNotice(`не удалось удалить чат: ${error.message}`);
+    } else {
+      setSelectedChatId(null);
+      setMessages([]);
+      setPinnedMessages([]);
+      setMobileChatOpen(false);
+      await loadChats(session!.user.id);
+      setNotice('чат удалён из твоего списка');
+    }
+    setChatActionBusy(false);
+  }
+
+  function handleStoryFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+    if (!file) return;
+    const allowed = [
+      'image/jpeg', 'image/png', 'image/webp', 'image/gif',
+      'video/mp4', 'video/webm',
+    ];
+    if (!allowed.includes(file.type)) {
+      setNotice('для истории выбери JPG, PNG, WEBP, GIF, MP4 или WEBM');
+      event.target.value = '';
+      return;
+    }
+    if (file.size > 100 * 1024 * 1024) {
+      setNotice('файл истории не должен превышать 100 МБ');
+      event.target.value = '';
+      return;
+    }
+    setStoryFile(file);
+  }
+
+  async function getStoryVideoDuration(file: File): Promise<number> {
+    const url = URL.createObjectURL(file);
+    try {
+      return await new Promise<number>((resolve, reject) => {
+        const video = document.createElement('video');
+        video.preload = 'metadata';
+        video.onloadedmetadata = () => {
+          const duration = video.duration;
+          URL.revokeObjectURL(url);
+          if (!Number.isFinite(duration) || duration <= 0 || duration > 60) {
+            reject(new Error('видео для истории должно длиться не более 60 секунд'));
+          } else {
+            resolve(Math.max(1, Math.ceil(duration)));
+          }
+        };
+        video.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error('не удалось прочитать видео'));
+        };
+        video.src = url;
+      });
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
+  }
+
+  async function publishStory() {
+    if (!session || !storyFile || storyBusy) return;
+    setStoryBusy(true);
+    setNotice('');
+    let uploadedPath: string | null = null;
+    try {
+      const isVideo = storyFile.type.startsWith('video/');
+      const durationSeconds = isVideo ? await getStoryVideoDuration(storyFile) : null;
+      const extension = storyFile.name.split('.').pop()?.toLowerCase() || (isVideo ? 'mp4' : 'jpg');
+      const fileId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const path = `${session.user.id}/${fileId}.${extension}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('story-media')
+        .upload(path, storyFile, {
+          contentType: storyFile.type,
+          cacheControl: '3600',
+          upsert: false,
+        });
+      if (uploadError) throw uploadError;
+      uploadedPath = path;
+
+      const { error: insertError } = await supabase.from('stories').insert({
+        user_id: session.user.id,
+        media_type: isVideo ? 'video' : 'image',
+        media_path: path,
+        caption: storyCaption.trim(),
+        duration_seconds: durationSeconds,
+        duration_hours: storyDurationHours,
+      });
+      if (insertError) throw insertError;
+
+      setStoryComposerOpen(false);
+      setStoryFile(null);
+      setStoryCaption('');
+      setStoryDurationHours(24);
+      if (storyFileRef.current) storyFileRef.current.value = '';
+      await loadStories();
+      setNotice(`история опубликована и исчезнет через ${storyDurationHours === 24 ? '24 часа' : '48 часов'}`);
+    } catch (error) {
+      if (uploadedPath) {
+        await supabase.storage.from('story-media').remove([uploadedPath]);
+      }
+      setNotice(makeError(error, 'не удалось опубликовать историю'));
+    } finally {
+      setStoryBusy(false);
+    }
+  }
+
+  async function openStory(story: StoryEntry) {
+    setStoryViewer(story);
+    const { error } = await supabase.from('story_views').insert({
+      story_id: story.id,
+      viewer_id: session!.user.id,
+    });
+    // A duplicate view is expected if the same account opens the story again.
+    if (error && error.code !== '23505') {
+      console.warn('story view:', error.message);
+    }
+  }
+
+  async function deleteOwnStory(story: StoryEntry) {
+    if (!session || story.user_id !== session.user.id) return;
+    if (!window.confirm('удалить эту историю?')) return;
+    const { error: rowError } = await supabase
+      .from('stories')
+      .delete()
+      .eq('id', story.id)
+      .eq('user_id', session.user.id);
+    if (rowError) {
+      setNotice(`не удалось удалить историю: ${rowError.message}`);
+      return;
+    }
+    await supabase.storage.from('story-media').remove([story.media_path]);
+    setStoryViewer(null);
+    await loadStories();
+  }
+
+  // Change username through the protected database function.
+  async function saveUsername() {
+    const username = editUsername.trim().toLowerCase();
+
+    if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+      setProfileMessage(
+        'username: 3–24 символа, только латинские буквы, цифры и _',
+      );
+      return;
+    }
+
+    if (!session || !myProfile) return;
+    if (username === myProfile.username) {
+      setProfileMessage('этот username уже установлен');
+      return;
+    }
+
+    setProfileBusy(true);
+    setProfileMessage('');
+
+    try {
+      const { data, error } = await supabase.rpc('change_username', {
+        p_new_username: username,
+      });
+
+      if (error) {
+        const message = error.message.toLowerCase();
+        if (message.includes('username_taken')) {
+          throw new Error('этот username уже занят');
+        }
+        if (message.includes('invalid_username')) {
+          throw new Error('неподходящий формат username');
+        }
+        throw new Error(error.message);
+      }
+
+      await loadMyProfile(session.user.id);
+      setProfileMessage(
+        `username успешно изменён на @${String(data ?? username)}`,
+      );
+    } catch (error) {
+      setProfileMessage(
+        error instanceof Error ? error.message : 'не удалось изменить username',
+      );
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+
+  // Change the display name.
+  async function saveDisplayName() {
+    const value = editDisplayName.trim();
+
+    if (!value || value.length > 50) {
+      setProfileMessage('имя должно содержать от 1 до 50 символов');
+      return;
+    }
+
+    if (!session || !myProfile) return;
+    if (value === myProfile.display_name) {
+      setProfileMessage('это имя уже установлено');
+      return;
+    }
+
+    setProfileBusy(true);
+    setProfileMessage('');
+
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ display_name: value, updated_at: new Date().toISOString() })
+        .eq('id', session.user.id);
+
+      if (error) throw error;
+
+      setMyProfile((current) =>
+        current ? { ...current, display_name: value } : current,
+      );
+      setProfileMessage('отображаемое имя успешно изменено');
+    } catch (error) {
+      setProfileMessage(
+        error instanceof Error
+          ? error.message
+          : 'не удалось изменить отображаемое имя',
+      );
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+
+  // Save profile biography.
+  async function saveBio() {
+    const value = editBio.trim();
+
+    if (value.length > 160) {
+      setProfileMessage('bio не может быть длиннее 160 символов');
+      return;
+    }
+
+    if (!session || !myProfile) return;
+
+    setProfileBusy(true);
+    setProfileMessage('');
+
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ bio: value, updated_at: new Date().toISOString() })
+        .eq('id', session.user.id);
+
+      if (error) throw error;
+
+      setMyProfile((current) =>
+        current ? { ...current, bio: value } : current,
+      );
+      setProfileMessage('описание профиля сохранено');
+    } catch (error) {
+      setProfileMessage(
+        error instanceof Error ? error.message : 'не удалось сохранить bio',
+      );
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+
+  // Select and preview an avatar image.
+  function handleAvatarSelect(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setProfileMessage('выбери изображение в формате JPG, PNG или WEBP');
+      event.target.value = '';
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      setProfileMessage('размер изображения не должен превышать 5 МБ');
+      event.target.value = '';
+      return;
+    }
+
+    setProfileMessage('');
+    setAvatarFile(file);
+    setAvatarPreview(URL.createObjectURL(file));
+    setAvatarZoom(1);
+  }
+
+  // Upload the cropped avatar and update the user's profile.
+  async function saveAvatar() {
+    if (!session || !myProfile || !avatarFile) return;
+
+    setProfileBusy(true);
+    setProfileMessage('подготавливаем изображение...');
+
+    let uploadedPath: string | null = null;
+
+    try {
+      const imageBlob = await makeSquareAvatar(avatarFile, avatarZoom);
+      const uniqueName =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const path = `${session.user.id}/${uniqueName}.webp`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(path, imageBlob, {
+          contentType: 'image/webp',
+          cacheControl: '3600',
+          upsert: false,
+        });
+
+      if (uploadError) throw uploadError;
+      uploadedPath = path;
+
+      const { error: updateError } = await supabase
+        .from('profiles')
+        .update({ avatar_url: path, updated_at: new Date().toISOString() })
+        .eq('id', session.user.id);
+
+      if (updateError) throw updateError;
+
+      const oldPath = avatarObjectPath(myProfile.avatar_url);
+      setMyProfile((current) =>
+        current ? { ...current, avatar_url: path } : current,
+      );
+      setAvatarFile(null);
+      setAvatarPreview(null);
+      setAvatarZoom(1);
+      if (avatarInputRef.current) avatarInputRef.current.value = '';
+      setProfileMessage('аватар успешно обновлён');
+
+      if (oldPath && oldPath.startsWith(`${session.user.id}/`) && oldPath !== path) {
+        const { error: deleteError } = await supabase.storage
+          .from('avatars')
+          .remove([oldPath]);
+
+        if (deleteError) {
+          setProfileMessage(
+            'аватар обновлён, но предыдущий файл не удалось удалить из хранилища',
+          );
+        }
+      }
+    } catch (error) {
+      if (uploadedPath) {
+        await supabase.storage.from('avatars').remove([uploadedPath]);
+      }
+      setProfileMessage(
+        error instanceof Error
+          ? `не удалось сохранить аватар: ${error.message}`
+          : 'не удалось сохранить аватар',
+      );
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+
+  // Cancel the current avatar selection.
+  function cancelAvatarSelection() {
+    setAvatarFile(null);
+    setAvatarPreview(null);
+    setAvatarZoom(1);
+    if (avatarInputRef.current) avatarInputRef.current.value = '';
+  }
+
+  // Remove the current avatar from the profile and storage.
+  async function removeAvatar() {
+    if (!session || !myProfile?.avatar_url) return;
+
+    setProfileBusy(true);
+    setProfileMessage('');
+
+    try {
+      const oldPath = avatarObjectPath(myProfile.avatar_url);
+      const { error: updateError } = await supabase
+        .from('profiles')
+        .update({ avatar_url: null, updated_at: new Date().toISOString() })
+        .eq('id', session.user.id);
+
+      if (updateError) throw updateError;
+
+      setMyProfile((current) =>
+        current ? { ...current, avatar_url: null } : current,
+      );
+      cancelAvatarSelection();
+      setProfileMessage('аватар удалён из профиля');
+
+      if (oldPath && oldPath.startsWith(`${session.user.id}/`)) {
+        const { error: deleteError } = await supabase.storage
+          .from('avatars')
+          .remove([oldPath]);
+
+        if (deleteError) {
+          setProfileMessage(
+            'аватар удалён из профиля, но файл в хранилище удалить не удалось',
+          );
+        }
+      }
+    } catch (error) {
+      setProfileMessage(
+        error instanceof Error
+          ? `не удалось удалить аватар: ${error.message}`
+          : 'не удалось удалить аватар',
+      );
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+
+  async function toggleMessagePin(message: Message) {
+    if (!session || !selectedChatId || pinBusyId) return;
+    setPinBusyId(message.id);
+    setNotice('');
+
+    const alreadyPinned = pinnedMessages.some((item) => item.id === message.id);
+    const request = alreadyPinned
+      ? supabase.from('conversation_pins').delete()
+          .eq('conversation_id', selectedChatId)
+          .eq('message_id', message.id)
+      : supabase.from('conversation_pins').insert({
+          conversation_id: selectedChatId,
+          message_id: message.id,
+          pinned_by: session.user.id,
+        });
+
+    const { error } = await request;
+    if (error) {
+      setNotice(`не удалось ${alreadyPinned ? 'открепить' : 'закрепить'} сообщение: ${error.message}`);
+    } else {
+      await loadPinnedMessages(selectedChatId);
+    }
+    setPinBusyId(null);
+  }
+
+  function openCommunity(target: CommunityTarget) {
+    setCommunityTarget(target);
+    setActivePage('community');
+    setMobileChatOpen(false);
+    setShowAddChatMenu(false);
+  }
+
+  function handleAddChoice(choice: 'direct' | 'group' | 'channel') {
+    setShowAddChatMenu(false);
+    if (choice === 'direct') {
+      setSearchTerm('');
+      setSearchResults([]);
+      setActivePage('search');
+      setMobileChatOpen(false);
+      return;
+    }
+    openCommunity({ section: choice === 'group' ? 'groups' : 'channels' });
+  }
+
+  // Send a text message.
+  async function sendMessage() {
+    const content = draft.trim();
+    if (!content || !session || !selectedChatId || sendBusy) return;
+    if (selectedChatBlocked) {
+      setNotice('сначала разблокируй пользователя, чтобы отправлять сообщения');
+      return;
+    }
+
+    setSendBusy(true);
+    setNotice('');
+
+    const { error } = await supabase.from('messages').insert({
+      conversation_id: selectedChatId,
+      sender_id: session.user.id,
+      message_type: 'text',
+      content,
+    });
+
+    if (error) {
+      setNotice(`сообщение не отправлено: ${error.message}`);
+    } else {
+      setDraft('');
+      await loadMessages(selectedChatId);
+      await loadChats(session.user.id);
+    }
+
+    setSendBusy(false);
+  }
+
+  function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      void sendMessage();
+    }
+  }
+
+  // Logout.
+  async function handleLogout() {
+    const { error } = await supabase.auth.signOut();
+    if (error) setNotice(error.message);
+    else {
+      setActivePage('chats');
+      setMobileChatOpen(false);
+      setProfileMessage('');
+    }
+  }
+
+  // Login / registration screen.
+  if (!session) {
+    return (
+      <main className="auth-page">
+        <section className="auth-card">
+          <div className="brand">rhythm<span>.</span></div>
+          <div className="auth-label">BETA VERSION</div>
+          <h1>{authMode === 'login' ? 'с возвращением' : 'создай аккаунт'}</h1>
+          <p className="auth-description">
+            {authMode === 'login'
+              ? 'войдите, чтобы продолжить общение'
+              : 'создай свой аккаунт в rhythm'}
+          </p>
+
+          <form onSubmit={handleAuthSubmit} className="auth-form">
+            {authMode === 'register' && (
+              <label>
+                username
+                <input
+                  value={authUsername}
+                  onChange={(event) => setAuthUsername(event.target.value)}
+                  placeholder="например, demyan"
+                  minLength={3}
+                  maxLength={24}
+                  required
+                />
+              </label>
+            )}
+
+            <label>
+              электронная почта
+              <input
+                type="email"
+                value={authEmail}
+                onChange={(event) => setAuthEmail(event.target.value)}
+                placeholder="name@example.com"
+                autoComplete="email"
+                required
+              />
+            </label>
+
+            <label>
+              пароль
+              <input
+                type="password"
+                value={authPassword}
+                onChange={(event) => setAuthPassword(event.target.value)}
+                placeholder="не менее 6 символов"
+                autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                minLength={6}
+                required
+              />
+            </label>
+
+            <button className="primary-button" disabled={authBusy}>
+              {authBusy
+                ? 'подождите...'
+                : authMode === 'login'
+                  ? 'войти'
+                  : 'зарегистрироваться'}
+            </button>
+          </form>
+
+          {authMessage && <div className="notice">{authMessage}</div>}
+
+          <div className="auth-switch">
+            {authMode === 'login' ? 'ещё нет аккаунта?' : 'уже есть аккаунт?'}
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode(authMode === 'login' ? 'register' : 'login');
+                setAuthMessage('');
+              }}
+            >
+              {authMode === 'login' ? 'создать' : 'войти'}
+            </button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  // Main messenger.
+  return (
+    <main className="app-shell">
+      <div
+        className={`workspace ${activePage === 'profile' ? 'profile-open' : ''} ${activePage === 'community' ? 'community-open' : ''} ${mobileChatOpen ? 'mobile-chat' : ''}`}
+      >
+        <aside className="sidebar">
+          <div className="sidebar-header">
+            <div className="brand">rhythm<span>.</span></div>
+            <span className="beta-chip">BETA</span>
+          </div>
+
+          <div className="sidebar-title">
+            <div>
+              <h2>{activePage === 'search' ? 'поиск' : activePage === 'community' ? 'чаты и сообщества' : 'сообщения'}</h2>
+              <p>
+                {activePage === 'search'
+                  ? 'найди человека по username'
+                  : activePage === 'community'
+                    ? 'группы и каналы'
+                    : `${chats.length + sidebarGroups.length + sidebarChannels.length} диалогов и каналов`}
+              </p>
+            </div>
+            <button
+              className={`add-chat-trigger ${showAddChatMenu ? 'active' : ''}`}
+              type="button"
+              onClick={() => setShowAddChatMenu((value) => !value)}
+              aria-label="добавить чат, группу или канал"
+              aria-expanded={showAddChatMenu}
+            >
+              +
+            </button>
+            {showAddChatMenu && (
+              <div className="add-chat-menu">
+                <div className="add-chat-menu-title">создать</div>
+                <button type="button" onClick={() => handleAddChoice('direct')}>
+                  <span>↗</span><span><strong>личный чат</strong><small>найти пользователя</small></span>
+                </button>
+                <button type="button" onClick={() => handleAddChoice('group')}>
+                  <span>♧</span><span><strong>группу</strong><small>общение с несколькими людьми</small></span>
+                </button>
+                <button type="button" onClick={() => handleAddChoice('channel')}>
+                  <span>◈</span><span><strong>канал</strong><small>публикации и подписчики</small></span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="search-box">
+            <span className="search-symbol">⌕</span>
+            <input
+              value={searchTerm}
+              onFocus={() => {
+                setActivePage('search');
+                setMobileChatOpen(false);
+              }}
+              onChange={(event) => setSearchTerm(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') void searchUsers();
+              }}
+              placeholder="поиск по username..."
+            />
+            <button
+              className="search-action"
+              type="button"
+              onClick={() => {
+                setActivePage('search');
+                setMobileChatOpen(false);
+                void searchUsers();
+              }}
+              aria-label="найти пользователя"
+            >
+              →
+            </button>
+          </div>
+
+          <div className="stories-strip">
+            <button
+              className="story-add-item"
+              type="button"
+              onClick={() => {
+                setStoryFile(null);
+                setStoryCaption('');
+                setStoryDurationHours(24);
+                setStoryComposerOpen(true);
+              }}
+            >
+              <span className="story-add-avatar">+</span>
+              <small>моя история</small>
+            </button>
+            {storyItems.map((story) => (
+              <button
+                className="story-item"
+                type="button"
+                key={story.id}
+                onClick={() => void openStory(story)}
+                title={`история @${story.author.username}`}
+              >
+                <span className={`story-avatar-ring ${story.user_id === session.user.id ? 'own' : ''}`}>
+                  <Avatar profile={story.author} />
+                </span>
+                <small>{story.user_id === session.user.id ? 'ты' : story.author.username}</small>
+              </button>
+            ))}
+          </div>
+
+          <div className="sidebar-list">
+            {activePage === 'search' ? (
+              <div className="search-results">
+                {searchBusy ? (
+                  <div className="empty-list">ищем пользователей...</div>
+                ) : searchResults.length > 0 ? (
+                  searchResults.map((profile) => (
+                    <button
+                      className="search-result"
+                      key={profile.id}
+                      type="button"
+                      onClick={() => void openDirectChat(profile)}
+                    >
+                      <Avatar profile={profile} />
+                      <span className="person-text">
+                        <strong>{displayName(profile)}</strong>
+                        <small>@{profile.username}</small>
+                      </span>
+                      <span className="person-add">+</span>
+                    </button>
+                  ))
+                ) : (
+                  <div className="empty-list">
+                    <div className="empty-icon">⌕</div>
+                    <strong>найди собеседника</strong>
+                    <span>введи username выше и нажми enter для поиска</span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                {chats.length > 0 && (
+                  <>
+                    <div className="sidebar-section-label">личные чаты</div>
+                    {chats.map((chat) => (
+                      <button
+                        className={`chat-list-item ${activePage === 'chats' && selectedChatId === chat.id ? 'selected' : ''}`}
+                        key={chat.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedChatId(chat.id);
+                          setActivePage('chats');
+                          setMobileChatOpen(true);
+                        }}
+                      >
+                        <Avatar profile={chat.partner} />
+                        <span className="chat-list-text">
+                          <strong>{displayName(chat.partner)}</strong>
+                          <small>
+                            {chat.lastMessage
+                              ? chat.lastMessage.message_type === 'text'
+                                ? chat.lastMessage.content
+                                : chat.lastMessage.message_type === 'voice'
+                                  ? 'голосовое сообщение'
+                                  : chat.lastMessage.message_type === 'video_note'
+                                    ? 'видеокружок'
+                                    : chat.lastMessage.mime_type === 'image/gif'
+                                      ? 'GIF'
+                                      : 'вложение'
+                              : `@${chat.partner.username}`}
+                          </small>
+                        </span>
+                        <span className="chat-time">{formatTime(chat.lastMessage?.created_at)}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+
+                {sidebarGroups.length > 0 && (
+                  <>
+                    <div className="sidebar-section-label">группы</div>
+                    {sidebarGroups.map((group) => (
+                      <button
+                        className={`chat-list-item community-list-item ${activePage === 'community' && communityTarget.groupId === group.id ? 'selected' : ''}`}
+                        key={group.id}
+                        type="button"
+                        onClick={() => openCommunity({ section: 'groups', groupId: group.id })}
+                      >
+                        <span className="community-list-avatar">♧</span>
+                        <span className="chat-list-text">
+                          <strong>{group.title}</strong>
+                          <small>{group.memberCount} участников</small>
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
+
+                {sidebarChannels.length > 0 && (
+                  <>
+                    <div className="sidebar-section-label">каналы</div>
+                    {sidebarChannels.map((channel) => (
+                      <button
+                        className={`chat-list-item community-list-item ${activePage === 'community' && communityTarget.channelId === channel.id ? 'selected' : ''}`}
+                        key={channel.id}
+                        type="button"
+                        onClick={() => openCommunity({ section: 'channels', channelId: channel.id })}
+                      >
+                        <span className="community-list-avatar channel">◈</span>
+                        <span className="chat-list-text">
+                          <strong>{channel.title}</strong>
+                          <small>/{channel.slug} · {channel.joined ? 'подписан' : 'публичный'}</small>
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
+
+                {!loadingChats && !chats.length && !sidebarGroups.length && !sidebarChannels.length && (
+                  <div className="empty-list">
+                    <div className="empty-icon">✳</div>
+                    <strong>пока здесь тихо</strong>
+                    <span>создай чат, группу или канал с помощью кнопки +</span>
+                  </div>
+                )}
+                {loadingChats && !chats.length && !sidebarGroups.length && !sidebarChannels.length && (
+                  <div className="empty-list">загружаем чаты...</div>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="sidebar-account">
+            <Avatar profile={myProfile} />
+            <div className="account-text">
+              <strong>{displayName(myProfile)}</strong>
+              <small>@{myProfile?.username ?? 'загрузка...'}</small>
+            </div>
+            <button
+              className="account-menu"
+              type="button"
+              onClick={() => {
+                setActivePage('profile');
+                setMobileChatOpen(false);
+                setProfileMessage('');
+              }}
+              aria-label="открыть профиль"
+            >
+              ···
+            </button>
+          </div>
+        </aside>
+
+        <section className="main-panel">
+          {activePage === 'community' ? (
+            <RhythmCommunity
+              userId={session.user.id}
+              initialSection={communityTarget.section}
+              initialGroupId={communityTarget.groupId ?? null}
+              initialChannelId={communityTarget.channelId ?? null}
+              onClose={() => {
+                setActivePage('chats');
+                setMobileChatOpen(false);
+              }}
+              onDataChanged={() => {
+                void loadChats(session.user.id);
+                void loadSidebarCommunities(session.user.id);
+              }}
+            />
+          ) : activePage === 'profile' ? (
+            <div className="profile-view">
+              <div className="profile-card">
+                <div className="avatar-editor-preview">
+                  {avatarPreview ? (
+                    <img
+                      src={avatarPreview}
+                      alt="предпросмотр аватара"
+                      style={{ transform: `scale(${avatarZoom})` }}
+                    />
+                  ) : (
+                    <Avatar profile={myProfile} large />
+                  )}
+                </div>
+
+                <div className="profile-name">{displayName(myProfile)}</div>
+                <div className="profile-username">@{myProfile?.username ?? 'загрузка...'}</div>
+                <div className="profile-email">{session.user.email}</div>
+
+                <input
+                  ref={avatarInputRef}
+                  className="visually-hidden"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleAvatarSelect}
+                />
+
+                <div className="avatar-actions">
+                  <button
+                    className="save-profile-button"
+                    type="button"
+                    onClick={() => avatarInputRef.current?.click()}
+                    disabled={profileBusy}
+                  >
+                    выбрать фотографию
+                  </button>
+
+                  {myProfile?.avatar_url && !avatarFile && (
+                    <button
+                      className="remove-avatar-button"
+                      type="button"
+                      onClick={() => void removeAvatar()}
+                      disabled={profileBusy}
+                    >
+                      удалить аватар
+                    </button>
+                  )}
+                </div>
+
+                {avatarFile && (
+                  <div className="avatar-crop-controls">
+                    <label htmlFor="avatar-zoom">
+                      масштаб изображения
+                      <span>{avatarZoom.toFixed(1)}×</span>
+                    </label>
+                    <input
+                      id="avatar-zoom"
+                      type="range"
+                      min="1"
+                      max="2.5"
+                      step="0.05"
+                      value={avatarZoom}
+                      onChange={(event) => setAvatarZoom(Number(event.target.value))}
+                    />
+                    <p>изображение будет обрезано до квадратного аватара</p>
+                    <button
+                      className="save-profile-button"
+                      type="button"
+                      onClick={() => void saveAvatar()}
+                      disabled={profileBusy}
+                    >
+                      сохранить фотографию
+                    </button>
+                    <button
+                      className="cancel-avatar-button"
+                      type="button"
+                      onClick={cancelAvatarSelection}
+                      disabled={profileBusy}
+                    >
+                      отменить выбор
+                    </button>
+                  </div>
+                )}
+
+                <div className="profile-divider" />
+
+                <div className="profile-editor">
+                  <label>
+                    username
+                    <div className="username-input">
+                      <span>@</span>
+                      <input
+                        value={editUsername}
+                        onChange={(event) => setEditUsername(event.target.value)}
+                        maxLength={24}
+                        minLength={3}
+                        placeholder="your_username"
+                        autoComplete="off"
+                      />
+                    </div>
+                    <small>3–24 символа: латинские буквы, цифры и _</small>
+                  </label>
+                  <button
+                    className="save-profile-button"
+                    type="button"
+                    onClick={() => void saveUsername()}
+                    disabled={profileBusy || !myProfile}
+                  >
+                    сохранить username
+                  </button>
+                </div>
+
+                <div className="profile-editor">
+                  <label>
+                    display name
+                    <input
+                      value={editDisplayName}
+                      onChange={(event) => setEditDisplayName(event.target.value)}
+                      maxLength={50}
+                      placeholder="твоё имя"
+                    />
+                    <small>это имя будут видеть другие пользователи</small>
+                  </label>
+                  <button
+                    className="save-profile-button"
+                    type="button"
+                    onClick={() => void saveDisplayName()}
+                    disabled={profileBusy || !myProfile}
+                  >
+                    сохранить display name
+                  </button>
+                </div>
+
+                <div className="profile-editor">
+                  <label>
+                    bio
+                    <textarea
+                      className="bio-input"
+                      value={editBio}
+                      onChange={(event) => setEditBio(event.target.value)}
+                      maxLength={160}
+                      rows={3}
+                      placeholder="расскажи немного о себе..."
+                    />
+                    <small>{editBio.length}/160 символов</small>
+                  </label>
+                  <button
+                    className="save-profile-button"
+                    type="button"
+                    onClick={() => void saveBio()}
+                    disabled={profileBusy || !myProfile}
+                  >
+                    сохранить bio
+                  </button>
+                </div>
+
+                {profileBusy && (
+                  <div className="profile-loading">сохраняем изменения...</div>
+                )}
+                {profileMessage && (
+                  <div className="profile-message">{profileMessage}</div>
+                )}
+
+                <div className="profile-divider" />
+                <section className="blocked-users-section">
+                  <div className="blocked-users-heading">
+                    <strong>личная блокировка</strong>
+                    <small>список виден только тебе. это не глобальный бан.</small>
+                  </div>
+                  {blockedProfiles.length ? (
+                    <div className="blocked-users-list">
+                      {blockedProfiles.map((blocked) => (
+                        <div className="blocked-user-row" key={blocked.id}>
+                          <Avatar profile={blocked} />
+                          <div className="account-text">
+                            <strong>{displayName(blocked)}</strong>
+                            <small>@{blocked.username}</small>
+                          </div>
+                          <button
+                            type="button"
+                            className="unblock-user-button"
+                            disabled={privacyBusy}
+                            onClick={() => void unblockUser(blocked.id)}
+                          >
+                            разблокировать
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="blocked-users-empty">ты никого не заблокировал</p>
+                  )}
+                </section>
+                <div className="profile-divider" />
+                <div className="profile-note">твой аккаунт rhythm beta</div>
+                <button
+                  className="logout-button"
+                  type="button"
+                  onClick={() => void handleLogout()}
+                >
+                  выйти из аккаунта
+                </button>
+              </div>
+            </div>
+          ) : activePage === 'search' ? (
+            <div className="welcome-view">
+              <div className="welcome-orb">⌕</div>
+              <h1>найди своих людей</h1>
+              <p>
+                введи username собеседника в строку поиска слева.
+                <br />
+                нажми на найденный профиль, чтобы открыть чат.
+              </p>
+            </div>
+          ) : selectedChat ? (
+            <>
+              <header className="chat-header">
+                <button
+                  className="mobile-back"
+                  type="button"
+                  onClick={() => setMobileChatOpen(false)}
+                  aria-label="назад к чатам"
+                >
+                  ←
+                </button>
+                <Avatar profile={selectedChat.partner} />
+                <div className="chat-header-info">
+                  <strong>{displayName(selectedChat.partner)}</strong>
+                  <span>@{selectedChat.partner.username}</span>
+                </div>
+                <div className="chat-header-status">
+                  <span />личный диалог
+                </div>
+                <div className="chat-header-actions">
+                  <button
+                    type="button"
+                    className={`chat-action-button ${selectedChatBlocked ? 'unblock' : 'block'}`}
+                    disabled={privacyBusy}
+                    onClick={() => void toggleSelectedUserBlock()}
+                  >
+                    {privacyBusy ? '...' : selectedChatBlocked ? 'разблокировать' : 'заблокировать'}
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-action-button delete"
+                    disabled={chatActionBusy}
+                    onClick={() => void deleteSelectedChat()}
+                  >
+                    {chatActionBusy ? '...' : 'удалить чат'}
+                  </button>
+                </div>
+              </header>
+
+              {pinnedMessages.length > 0 && (
+                <div className="pinned-messages-bar">
+                  <div className="pinned-bar-label"><span>⌖</span> закреплённые сообщения</div>
+                  <div className="pinned-bar-items">
+                    {pinnedMessages.map((pinned) => (
+                      <button
+                        key={pinned.id}
+                        type="button"
+                        className="pinned-message-chip"
+                        onClick={() => document.getElementById(`rhythm-message-${pinned.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                        title="перейти к сообщению"
+                      >
+                        {pinned.message_type === 'text'
+                          ? pinned.content.slice(0, 64)
+                          : pinned.mime_type === 'image/gif'
+                            ? 'GIF'
+                            : pinned.message_type === 'voice'
+                              ? 'голосовое сообщение'
+                              : pinned.message_type === 'video_note'
+                                ? 'видеокружок'
+                                : 'вложение'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="messages-area">
+                {loadingMessages && messages.length === 0 ? (
+                  <div className="message-placeholder">загружаем сообщения...</div>
+                ) : messages.length === 0 ? (
+                  <div className="first-message">
+                    <Avatar profile={selectedChat.partner} large />
+                    <h2>{displayName(selectedChat.partner)}</h2>
+                    <p>
+                      это начало вашей переписки.
+                      <br />
+                      отправь первое сообщение.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="message-list">
+                    {messages.map((message) => {
+                      const mine = message.sender_id === session.user.id;
+                      return (
+                        <div
+                          className={`message-row ${mine ? 'mine' : 'theirs'}`}
+                          key={message.id}
+                          id={`rhythm-message-${message.id}`}
+                        >
+                          <div className="message-bubble">
+                            <div className="message-bubble-tools">
+                              <button
+                                type="button"
+                                className={`pin-message-button ${pinnedMessages.some((item) => item.id === message.id) ? 'is-pinned' : ''}`}
+                                disabled={pinBusyId === message.id}
+                                onClick={() => void toggleMessagePin(message)}
+                                title={pinnedMessages.some((item) => item.id === message.id) ? 'открепить сообщение' : 'закрепить сообщение'}
+                              >
+                                {pinnedMessages.some((item) => item.id === message.id) ? 'закреплено' : 'закрепить'}
+                              </button>
+                            </div>
+                            {message.message_type === 'text' ? (
+                              <p>{message.content}</p>
+                            ) : (
+                              <MessageAttachment message={message} />
+                            )}
+                            <span>{formatTime(message.created_at)}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div ref={messagesEndRef} />
+                  </div>
+                )}
+              </div>
+
+              {selectedChatBlocked ? (
+                <div className="blocked-chat-notice">
+                  <strong>пользователь заблокирован тобой</strong>
+                  <span>блокировка действует только в твоём аккаунте и не является глобальным баном</span>
+                  <button type="button" onClick={() => void toggleSelectedUserBlock()} disabled={privacyBusy}>
+                    разблокировать пользователя
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <RecorderControls
+                    conversationId={selectedChat.id}
+                    userId={session.user.id}
+                    disabled={sendBusy}
+                    onSent={() => {
+                      void loadMessages(selectedChat.id);
+                      void loadChats(session.user.id);
+                    }}
+                  />
+
+                  <form
+                    className="composer"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void sendMessage();
+                    }}
+                  >
+                    <GifUploadButton
+                      conversationId={selectedChat.id}
+                      userId={session.user.id}
+                      disabled={sendBusy}
+                      onSent={() => {
+                        void loadMessages(selectedChat.id);
+                        void loadChats(session.user.id);
+                      }}
+                    />
+                    <textarea
+                      value={draft}
+                      onChange={(event) => setDraft(event.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      placeholder="напиши сообщение..."
+                      rows={1}
+                    />
+                    <button
+                      className="send-button"
+                      type="submit"
+                      disabled={!draft.trim() || sendBusy}
+                      aria-label="отправить сообщение"
+                    >
+                      {sendBusy ? '…' : '↑'}
+                    </button>
+                  </form>
+                  <div className="composer-hint">
+                    enter — отправить · shift + enter — новая строка
+                  </div>
+                </>
+              )}
+            </>
+          ) : (
+            <div className="welcome-view">
+              <div className="welcome-orb">r.</div>
+              <h1>твоё пространство общения</h1>
+              <p>
+                выбери диалог слева или найди пользователя,
+                <br />
+                чтобы начать новую переписку.
+              </p>
+              <button
+                className="primary-button welcome-button"
+                type="button"
+                onClick={() => {
+                  setActivePage('search');
+                  setMobileChatOpen(false);
+                }}
+              >
+                найти собеседника
+              </button>
+            </div>
+          )}
+
+          {notice && (
+            <div className="floating-notice">
+              <span>{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice('')}
+                aria-label="закрыть уведомление"
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </section>
+      </div>
+
+      <CallCenter
+        userId={session.user.id}
+        conversationId={selectedChat?.id ?? null}
+        peerId={selectedChat?.partner?.id ?? null}
+        peerName={selectedChat ? displayName(selectedChat.partner) : 'собеседник'}
+        canCall={activePage === 'chats' && Boolean(selectedChat) && !selectedChatBlocked}
+      />
+
+      <nav className="liquid-nav" aria-label="основная навигация">
+        <button
+          className={activePage === 'chats' ? 'active' : ''}
+          type="button"
+          onClick={() => {
+            setActivePage('chats');
+            setMobileChatOpen(false);
+          }}
+        >
+          <span className="nav-symbol">▤</span>
+          <span>чаты</span>
+        </button>
+        <button
+          className={activePage === 'search' ? 'active' : ''}
+          type="button"
+          onClick={() => {
+            setActivePage('search');
+            setMobileChatOpen(false);
+          }}
+        >
+          <span className="nav-symbol">⌕</span>
+          <span>поиск</span>
+        </button>
+        <button
+          className={activePage === 'profile' ? 'active' : ''}
+          type="button"
+          onClick={() => {
+            setActivePage('profile');
+            setMobileChatOpen(false);
+            setProfileMessage('');
+          }}
+        >
+          <span className="nav-symbol">◉</span>
+          <span>профиль</span>
+        </button>
+      </nav>
+
+      {storyComposerOpen && (
+        <div className="story-modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !storyBusy) setStoryComposerOpen(false);
+        }}>
+          <section className="story-modal" role="dialog" aria-modal="true" aria-labelledby="story-modal-title">
+            <div className="story-modal-heading">
+              <div>
+                <span className="story-modal-kicker">RHYTHM STORIES</span>
+                <h2 id="story-modal-title">новая история</h2>
+              </div>
+              <button type="button" className="story-close" onClick={() => setStoryComposerOpen(false)} disabled={storyBusy}>×</button>
+            </div>
+            <input
+              ref={storyFileRef}
+              className="visually-hidden"
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm"
+              onChange={handleStoryFileChange}
+            />
+            <button type="button" className="story-file-picker" onClick={() => storyFileRef.current?.click()} disabled={storyBusy}>
+              <span>＋</span>
+              <strong>{storyFile ? storyFile.name : 'выбрать фото или видео'}</strong>
+              <small>изображение или видео до 60 секунд, максимум 100 МБ</small>
+            </button>
+            <label className="story-caption-label">
+              подпись
+              <textarea value={storyCaption} onChange={(event) => setStoryCaption(event.target.value)} maxLength={500} rows={3} placeholder="добавь подпись к истории..." />
+              <small>{storyCaption.length}/500</small>
+            </label>
+            <div className="story-expiry-control">
+              <strong>сколько будет видна история?</strong>
+              <div>
+                <button type="button" className={storyDurationHours === 24 ? 'selected' : ''} onClick={() => setStoryDurationHours(24)}>24 часа</button>
+                <button type="button" className={storyDurationHours === 48 ? 'selected' : ''} onClick={() => setStoryDurationHours(48)}>48 часов</button>
+              </div>
+            </div>
+            <div className="story-modal-actions">
+              <button type="button" className="story-cancel" onClick={() => setStoryComposerOpen(false)} disabled={storyBusy}>отмена</button>
+              <button type="button" className="story-publish" onClick={() => void publishStory()} disabled={!storyFile || storyBusy}>
+                {storyBusy ? 'публикуем...' : 'опубликовать историю'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {storyViewer && (
+        <div className="story-viewer-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setStoryViewer(null);
+        }}>
+          <section className="story-viewer" role="dialog" aria-modal="true" aria-label="просмотр истории">
+            <header className="story-viewer-header">
+              <Avatar profile={storyViewer.author} />
+              <div>
+                <strong>{displayName(storyViewer.author)}</strong>
+                <small>@{storyViewer.author.username} · до {new Date(storyViewer.expires_at).toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>
+              </div>
+              <button type="button" className="story-close" onClick={() => setStoryViewer(null)}>×</button>
+            </header>
+            <div className="story-viewer-media">
+              {storyViewer.mediaUrl ? storyViewer.media_type === 'video' ? (
+                <video src={storyViewer.mediaUrl} controls autoPlay playsInline />
+              ) : (
+                <img src={storyViewer.mediaUrl} alt="история" />
+              ) : <span>медиафайл недоступен</span>}
+            </div>
+            {storyViewer.caption && <p className="story-viewer-caption">{storyViewer.caption}</p>}
+            {storyViewer.user_id === session.user.id && (
+              <button type="button" className="story-delete-button" onClick={() => void deleteOwnStory(storyViewer)}>удалить историю</button>
+            )}
+          </section>
+        </div>
+      )}
+    </main>
+  );
+}
+
+// -----------------------------------------------------------------------------
+// Дополнительные функции Rhythm: голосовые, видеокружки, звонки, группы и каналы
+// -----------------------------------------------------------------------------
+
+export type RhythmMediaMessage = {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  content: string;
+  message_type: string;
+  created_at: string;
+  media_path?: string | null;
+  mime_type?: string | null;
+  file_size?: number | null;
+  duration_seconds?: number | null;
+};
+
+type RecorderKind = 'voice' | 'video_note';
+
+type ProfileSummary = {
+  id: string;
+  username: string;
+  display_name: string;
+  avatar_url: string | null;
+};
+
+type GroupSummary = {
+  id: string;
+  title: string;
+  created_at: string;
+  memberCount: number;
+  myRole: 'owner' | 'admin' | 'member';
+};
+
+type ChannelSummary = {
+  id: string;
+  title: string;
+  slug: string;
+  description: string;
+  owner_id: string;
+  is_public: boolean;
+  joined: boolean;
+};
+
+type GroupMessage = RhythmMediaMessage & {
+  mediaUrl?: string | null;
+};
+
+type ChannelPost = {
+  id: string;
+  channel_id: string;
+  author_id: string;
+  post_type: string;
+  content: string;
+  created_at: string;
+  author?: ProfileSummary;
+};
+
+function makeError(error: unknown, fallback: string) {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function formatDuration(seconds: number) {
+  const value = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
+}
+
+function formatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+export function MessageAttachment({
+  message,
+}: {
+  message: RhythmMediaMessage;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadMedia() {
+      if (!message.media_path) {
+        setError('медиафайл не найден');
+        return;
+      }
+
+      const { data, error: signedError } = await supabase.storage
+        .from('chat-media')
+        .createSignedUrl(message.media_path, 3600);
+
+      if (!active) return;
+
+      if (signedError) {
+        setError(signedError.message);
+      } else {
+        setUrl(data.signedUrl);
+      }
+    }
+
+    void loadMedia();
+    return () => {
+      active = false;
+    };
+  }, [message.media_path]);
+
+  if (error) return <span className="media-error">{error}</span>;
+  if (!url) return <span className="media-loading">загружаем вложение...</span>;
+
+  if (message.message_type === 'voice') {
+    return (
+      <div className="voice-attachment">
+        <span className="attachment-icon">♫</span>
+        <div className="attachment-main">
+          <strong>голосовое сообщение</strong>
+          <audio controls preload="metadata" src={url} />
+        </div>
+        {message.duration_seconds ? (
+          <small>{formatDuration(message.duration_seconds)}</small>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (message.message_type === 'video_note') {
+    return (
+      <div className="video-note-attachment">
+        <video controls playsInline preload="metadata" src={url} />
+        <span>видеокружок · {formatDuration(message.duration_seconds ?? 0)}</span>
+      </div>
+    );
+  }
+
+  if (message.mime_type?.startsWith('image/')) {
+    return (
+      <div className="image-attachment-wrap">
+        <img
+          className={`image-attachment ${message.mime_type === 'image/gif' ? 'animated-gif' : ''}`}
+          src={url}
+          alt={message.mime_type === 'image/gif' ? 'GIF' : 'изображение'}
+          loading="lazy"
+        />
+        {message.mime_type === 'image/gif' && <small className="gif-label">GIF</small>}
+      </div>
+    );
+  }
+
+  return <a className="media-download" href={url} target="_blank" rel="noreferrer">открыть вложение</a>;
+}
+
+export function GifUploadButton({
+  conversationId,
+  userId,
+  disabled = false,
+  onSent,
+}: {
+  conversationId: string;
+  userId: string;
+  disabled?: boolean;
+  onSent: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function uploadGif(file: File) {
+    setError('');
+    if (file.type !== 'image/gif' && !file.name.toLowerCase().endsWith('.gif')) {
+      setError('выбери файл GIF');
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      setError('GIF не должен превышать 20 МБ');
+      return;
+    }
+    if (!file.size) {
+      setError('файл пустой');
+      return;
+    }
+
+    setBusy(true);
+    let uploadedPath: string | null = null;
+
+    try {
+      const unique = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const path = `${conversationId}/${userId}/${unique}.gif`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('chat-media')
+        .upload(path, file, {
+          contentType: 'image/gif',
+          cacheControl: '3600',
+          upsert: false,
+        });
+      if (uploadError) throw uploadError;
+      uploadedPath = path;
+
+      const { error: messageError } = await supabase.from('messages').insert({
+        conversation_id: conversationId,
+        sender_id: userId,
+        message_type: 'image',
+        content: '',
+        media_path: path,
+        mime_type: 'image/gif',
+        file_size: file.size,
+      });
+      if (messageError) throw messageError;
+
+      onSent();
+    } catch (uploadError) {
+      if (uploadedPath) {
+        await supabase.storage.from('chat-media').remove([uploadedPath]);
+      }
+      setError(makeError(uploadError, 'не удалось отправить GIF'));
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  }
+
+  return (
+    <div className="gif-upload-control">
+      <input
+        ref={inputRef}
+        className="visually-hidden"
+        type="file"
+        accept="image/gif,.gif"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) void uploadGif(file);
+        }}
+      />
+      <button
+        type="button"
+        className="gif-upload-button"
+        disabled={disabled || busy}
+        onClick={() => inputRef.current?.click()}
+        title="отправить GIF с устройства"
+      >
+        {busy ? '…' : 'GIF'}
+      </button>
+      {error && <span className="gif-upload-error">{error}</span>}
+    </div>
+  );
+}
+
+export function RecorderControls({
+  conversationId,
+  userId,
+  disabled = false,
+  onSent,
+}: {
+  conversationId: string;
+  userId: string;
+  disabled?: boolean;
+  onSent: () => void;
+}) {
+  const [recording, setRecording] = useState<RecorderKind | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [recorderError, setRecorderError] = useState('');
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const startedAtRef = useRef(0);
+  const kindRef = useRef<RecorderKind | null>(null);
+
+  const stopTracks = useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!recording) return;
+    const timer = window.setInterval(() => {
+      const seconds = Math.floor((Date.now() - startedAtRef.current) / 1000);
+      setElapsed(seconds);
+      if (recording === 'video_note' && seconds >= 60) {
+        recorderRef.current?.stop();
+      }
+      if (recording === 'voice' && seconds >= 600) {
+        recorderRef.current?.stop();
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [recording]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        const recorder = recorderRef.current;
+        if (recorder?.state === 'recording') {
+          // Leaving the chat cancels an unfinished recording instead of sending it.
+          recorder.ondataavailable = null;
+          recorder.onstop = null;
+          recorder.stop();
+        }
+      } catch {
+        // The media stream is still stopped below.
+      }
+      stopTracks();
+    };
+  }, [stopTracks]);
+
+  async function uploadRecording(blob: Blob, kind: RecorderKind, duration: number) {
+    if (!blob.size) throw new Error('запись получилась пустой');
+    if (blob.size > 100 * 1024 * 1024) throw new Error('файл превышает лимит 100 МБ');
+
+    const mimeType = blob.type || (kind === 'voice' ? 'audio/webm' : 'video/webm');
+    const extension = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'mp4' : 'webm';
+    const unique = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const path = `${conversationId}/${userId}/${unique}.${extension}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('chat-media')
+      .upload(path, blob, {
+        contentType: mimeType,
+        cacheControl: '3600',
+        upsert: false,
+      });
+
+    if (uploadError) throw uploadError;
+
+    const { error: messageError } = await supabase.from('messages').insert({
+      conversation_id: conversationId,
+      sender_id: userId,
+      message_type: kind,
+      content: '',
+      media_path: path,
+      mime_type: mimeType,
+      file_size: blob.size,
+      duration_seconds: Math.max(1, Math.min(600, duration)),
+    });
+
+    if (messageError) {
+      await supabase.storage.from('chat-media').remove([path]);
+      throw messageError;
+    }
+
+    onSent();
+  }
+
+  async function startRecording(kind: RecorderKind) {
+    setRecorderError('');
+
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      setRecorderError('браузер не поддерживает запись аудио или видео');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(
+        kind === 'voice'
+          ? { audio: true }
+          : {
+              audio: true,
+              video: {
+                facingMode: 'user',
+                width: { ideal: 480 },
+                height: { ideal: 480 },
+              },
+            },
+      );
+
+      streamRef.current = stream;
+      chunksRef.current = [];
+      kindRef.current = kind;
+      startedAtRef.current = Date.now();
+      setElapsed(0);
+
+      const candidates = kind === 'voice'
+        ? ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg']
+        : ['video/webm;codecs=vp8,opus', 'video/webm'];
+      const mimeType = candidates.find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      recorderRef.current = recorder;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunksRef.current.push(event.data);
+      };
+
+      recorder.onerror = () => {
+        setRecorderError('ошибка записи. проверь разрешения браузера');
+        setRecording(null);
+        stopTracks();
+      };
+
+      recorder.onstop = async () => {
+        const duration = Math.max(1, Math.min(kindRef.current === 'video_note' ? 60 : 600, Math.round((Date.now() - startedAtRef.current) / 1000)));
+        const activeKind = kindRef.current ?? kind;
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || (activeKind === 'voice' ? 'audio/webm' : 'video/webm'),
+        });
+
+        setRecording(null);
+        setBusy(true);
+        stopTracks();
+
+        try {
+          await uploadRecording(blob, activeKind, duration);
+        } catch (error) {
+          setRecorderError(makeError(error, 'не удалось отправить запись'));
+        } finally {
+          setBusy(false);
+          setElapsed(0);
+          chunksRef.current = [];
+          recorderRef.current = null;
+          kindRef.current = null;
+        }
+      };
+
+      recorder.start(500);
+      setRecording(kind);
+    } catch (error) {
+      stopTracks();
+      setRecorderError(makeError(error, 'не удалось получить доступ к микрофону или камере'));
+    }
+  }
+
+  function stopRecording() {
+    if (recorderRef.current?.state === 'recording') {
+      recorderRef.current.stop();
+    }
+  }
+
+  return (
+    <div className="recorder-controls">
+      {recording ? (
+        <div className="recording-status">
+          <span className="recording-dot" />
+          {recording === 'voice' ? 'идёт запись голоса' : 'идёт запись кружка'}
+          <strong>{formatDuration(elapsed)}</strong>
+          <button type="button" className="record-stop" onClick={stopRecording}>остановить и отправить</button>
+        </div>
+      ) : (
+        <>
+          <button type="button" className="media-tool-button" disabled={disabled || busy} onClick={() => void startRecording('voice')}>
+            {busy ? 'отправка...' : '♫ голосовое'}
+          </button>
+          <button type="button" className="media-tool-button" disabled={disabled || busy} onClick={() => void startRecording('video_note')}>
+            ◉ видеокружок
+          </button>
+        </>
+      )}
+      {recorderError && <span className="recorder-error">{recorderError}</span>}
+    </div>
+  );
+}
+
+type CallSignal = {
+  id: string;
+  call_id: string;
+  sender_id: string;
+  target_id: string;
+  signal_type: 'offer' | 'answer' | 'ice' | 'hangup';
+  payload: any;
+};
+
+type IncomingCall = {
+  id: string;
+  peerId: string;
+  peerName: string;
+  type: 'audio' | 'video';
+  offer: RTCSessionDescriptionInit;
+};
+
+type ActiveCall = {
+  id: string;
+  peerId: string;
+  peerName: string;
+  type: 'audio' | 'video';
+  status: 'calling' | 'connecting' | 'active';
+};
+
+export function CallCenter({
+  userId,
+  conversationId,
+  peerId,
+  peerName,
+  canCall,
+}: {
+  userId: string;
+  conversationId?: string | null;
+  peerId?: string | null;
+  peerName?: string;
+  canCall: boolean;
+}) {
+  const [incoming, setIncoming] = useState<IncomingCall | null>(null);
+  const [activeCall, setActiveCall] = useState<ActiveCall | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [callError, setCallError] = useState('');
+  const [callBusy, setCallBusy] = useState(false);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const activeCallRef = useRef<ActiveCall | null>(null);
+  const incomingRef = useRef<IncomingCall | null>(null);
+  const iceQueueRef = useRef<RTCIceCandidateInit[]>([]);
+  const signalHandlerRef = useRef<(signal: CallSignal) => Promise<void>>(async () => undefined);
+
+  useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
+  useEffect(() => { incomingRef.current = incoming; }, [incoming]);
+
+  const cleanup = useCallback(() => {
+    pcRef.current?.close();
+    pcRef.current = null;
+    localStreamRef.current?.getTracks().forEach((track) => track.stop());
+    localStreamRef.current = null;
+    setLocalStream(null);
+    setRemoteStream(null);
+    activeCallRef.current = null;
+    incomingRef.current = null;
+    setActiveCall(null);
+    setIncoming(null);
+    iceQueueRef.current = [];
+  }, []);
+
+  const sendSignal = useCallback(async (
+    callId: string,
+    targetId: string,
+    signalType: CallSignal['signal_type'],
+    payload: any = {},
+  ) => {
+    const { error } = await supabase.from('call_signals').insert({
+      call_id: callId,
+      sender_id: userId,
+      target_id: targetId,
+      signal_type: signalType,
+      payload,
+    });
+    if (error) throw error;
+  }, [userId]);
+
+  const createPeer = useCallback((callId: string, targetId: string, stream: MediaStream) => {
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    });
+
+    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+    pc.ontrack = (event) => {
+      if (event.streams[0]) setRemoteStream(event.streams[0]);
+      else {
+        const received = new MediaStream([event.track]);
+        setRemoteStream((current) => {
+          if (current) {
+            current.addTrack(event.track);
+            return new MediaStream(current.getTracks());
+          }
+          return received;
+        });
+      }
+    };
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        void sendSignal(callId, targetId, 'ice', event.candidate.toJSON()).catch((error) => {
+          setCallError(makeError(error, 'не удалось отправить ICE-кандидат'));
+        });
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') {
+        setActiveCall((current) => current ? { ...current, status: 'active' } : current);
+      } else if (pc.connectionState === 'failed') {
+        setCallError('не удалось установить соединение. возможно, сети нужен TURN-сервер');
+      }
+    };
+
+    pcRef.current = pc;
+    return pc;
+  }, [sendSignal]);
+
+  const applyQueuedIce = useCallback(async () => {
+    const pc = pcRef.current;
+    if (!pc?.remoteDescription) return;
+    const pending = [...iceQueueRef.current];
+    iceQueueRef.current = [];
+    for (const candidate of pending) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // Ignore stale ICE candidates from a closed or replaced connection.
+      }
+    }
+  }, []);
+
+  const handleSignal = useCallback(async (signal: CallSignal) => {
+    if (signal.signal_type === 'offer') {
+      if (activeCallRef.current || incomingRef.current) return;
+
+      const { data: call } = await supabase
+        .from('call_sessions')
+        .select('id, call_type, status')
+        .eq('id', signal.call_id)
+        .maybeSingle();
+
+      if (!call || call.status !== 'ringing') return;
+
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('id, username, display_name')
+        .eq('id', signal.sender_id)
+        .maybeSingle();
+
+      const name = profile?.display_name && profile.display_name !== 'user'
+        ? profile.display_name
+        : profile?.username ?? 'пользователь';
+
+      setIncoming({
+        id: signal.call_id,
+        peerId: signal.sender_id,
+        peerName: name,
+        type: call.call_type as 'audio' | 'video',
+        offer: signal.payload as RTCSessionDescriptionInit,
+      });
+      return;
+    }
+
+    if (signal.signal_type === 'answer') {
+      const current = activeCallRef.current;
+      if (!current || current.id !== signal.call_id || !pcRef.current) return;
+
+      try {
+        await pcRef.current.setRemoteDescription(
+          new RTCSessionDescription(signal.payload as RTCSessionDescriptionInit),
+        );
+        await applyQueuedIce();
+        setActiveCall((value) => value ? { ...value, status: 'connecting' } : value);
+      } catch (error) {
+        setCallError(makeError(error, 'не удалось принять ответ на звонок'));
+      }
+      return;
+    }
+
+    if (signal.signal_type === 'ice') {
+      const current = activeCallRef.current;
+      const waiting = incomingRef.current;
+      if ((current && current.id !== signal.call_id) || (waiting && waiting.id !== signal.call_id)) return;
+      const candidate = signal.payload as RTCIceCandidateInit;
+      if (!current || !pcRef.current?.remoteDescription) {
+        iceQueueRef.current.push(candidate);
+        return;
+      }
+      const pc = pcRef.current;
+      if (!pc?.remoteDescription) {
+        iceQueueRef.current.push(candidate);
+        return;
+      }
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        iceQueueRef.current.push(candidate);
+      }
+      return;
+    }
+
+    if (signal.signal_type === 'hangup') {
+      if (activeCallRef.current?.id === signal.call_id || incomingRef.current?.id === signal.call_id) {
+        cleanup();
+      }
+    }
+  }, [applyQueuedIce, cleanup]);
+
+  useEffect(() => {
+    signalHandlerRef.current = handleSignal;
+  }, [handleSignal]);
+
+  // This listener stays mounted for the whole signed-in app, not only while a chat is open.
+  useEffect(() => {
+    return () => {
+      pcRef.current?.close();
+      localStreamRef.current?.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
+
+  useEffect(() => {
+    const channel = supabase
+      .channel(`rhythm-call-signals-${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'call_signals',
+          filter: `target_id=eq.${userId}`,
+        },
+        (payload) => {
+          void signalHandlerRef.current(payload.new as CallSignal);
+        },
+      )
+      .subscribe();
+
+    return () => { void supabase.removeChannel(channel); };
+  }, [userId]);
+
+  useEffect(() => {
+    if (!remoteStream) return;
+    const video = document.getElementById('rhythm-remote-video') as HTMLVideoElement | null;
+    if (video) video.srcObject = remoteStream;
+    const audio = document.getElementById('rhythm-remote-audio') as HTMLAudioElement | null;
+    if (audio) audio.srcObject = remoteStream;
+  }, [remoteStream, activeCall]);
+
+  useEffect(() => {
+    if (!localStream) return;
+    const video = document.getElementById('rhythm-local-video') as HTMLVideoElement | null;
+    if (video) video.srcObject = localStream;
+  }, [localStream, activeCall]);
+
+  async function getCallStream(type: 'audio' | 'video') {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('браузер не поддерживает звонки. открой сайт по HTTPS');
+    }
+    return navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: type === 'video' ? { facingMode: 'user' } : false,
+    });
+  }
+
+  async function startCall(type: 'audio' | 'video') {
+    if (!conversationId || !peerId || !canCall || callBusy) return;
+    setCallBusy(true);
+    setCallError('');
+    let createdCallId: string | null = null;
+
+    try {
+      const { data: members, error: membersError } = await supabase
+        .from('conversation_members')
+        .select('user_id')
+        .eq('conversation_id', conversationId);
+      if (membersError) throw membersError;
+      const others = (members ?? []).filter((member) => member.user_id !== userId);
+      if (others.length !== 1 || others[0].user_id !== peerId) {
+        throw new Error('звонки сейчас доступны только в личных диалогах');
+      }
+
+      const stream = await getCallStream(type);
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+
+      const { data: callId, error: callError } = await supabase.rpc('start_call', {
+        p_conversation_id: conversationId,
+        p_call_type: type,
+      });
+      if (callError) throw callError;
+
+      const id = callId as string;
+      createdCallId = id;
+      const outgoing: ActiveCall = {
+        id,
+        peerId,
+        peerName: peerName ?? 'собеседник',
+        type,
+        status: 'calling',
+      };
+      activeCallRef.current = outgoing;
+      setActiveCall(outgoing);
+      const pc = createPeer(id, peerId, stream);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await sendSignal(id, peerId, 'offer', { type: offer.type, sdp: offer.sdp ?? '' });
+
+    } catch (error) {
+      if (createdCallId) {
+        await supabase.rpc('end_call', { p_call_id: createdCallId });
+      }
+      cleanup();
+      setCallError(makeError(error, 'не удалось начать звонок'));
+    } finally {
+      setCallBusy(false);
+    }
+  }
+
+  async function acceptCall() {
+    const call = incoming;
+    if (!call || callBusy) return;
+    setCallBusy(true);
+    setCallError('');
+
+    try {
+      const stream = await getCallStream(call.type);
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+
+      const { error: acceptError } = await supabase.rpc('accept_call', {
+        p_call_id: call.id,
+      });
+      if (acceptError) throw acceptError;
+
+      const pc = createPeer(call.id, call.peerId, stream);
+      await pc.setRemoteDescription(new RTCSessionDescription(call.offer));
+      await applyQueuedIce();
+
+      const accepted: ActiveCall = {
+        id: call.id,
+        peerId: call.peerId,
+        peerName: call.peerName,
+        type: call.type,
+        status: 'connecting',
+      };
+      activeCallRef.current = accepted;
+      setActiveCall(accepted);
+      setIncoming(null);
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await sendSignal(call.id, call.peerId, 'answer', {
+        type: answer.type,
+        sdp: answer.sdp ?? '',
+      });
+
+    } catch (error) {
+      setCallError(makeError(error, 'не удалось принять звонок'));
+      await supabase.rpc('decline_call', { p_call_id: call.id });
+      cleanup();
+    } finally {
+      setCallBusy(false);
+    }
+  }
+
+  async function declineCall() {
+    if (!incoming) return;
+    const call = incoming;
+    await supabase.rpc('decline_call', { p_call_id: call.id });
+    try { await sendSignal(call.id, call.peerId, 'hangup'); } catch { /* call already declined */ }
+    cleanup();
+  }
+
+  async function endCall() {
+    const call = activeCall;
+    if (!call) return;
+    try { await sendSignal(call.id, call.peerId, 'hangup'); } catch { /* continue cleanup */ }
+    await supabase.rpc('end_call', { p_call_id: call.id });
+    cleanup();
+  }
+
+  return (
+    <>
+      {canCall && !activeCall && !incoming && (
+        <div className="call-launcher">
+          <button type="button" disabled={callBusy} onClick={() => void startCall('audio')}>
+            {callBusy ? 'подождите...' : 'телефон'}
+          </button>
+          <button type="button" disabled={callBusy} onClick={() => void startCall('video')}>
+            видео
+          </button>
+        </div>
+      )}
+
+      {callError && (
+        <div className="call-error-banner">
+          <span>{callError}</span>
+          <button type="button" onClick={() => setCallError('')}>×</button>
+        </div>
+      )}
+
+      {incoming && !activeCall && (
+        <div className="call-backdrop">
+          <div className="call-dialog">
+            <div className="call-orb">{incoming.type === 'video' ? '◉' : '☎'}</div>
+            <span className="call-kicker">ВХОДЯЩИЙ ЗВОНОК</span>
+            <h2>{incoming.peerName}</h2>
+            <p>{incoming.type === 'video' ? 'видеозвонок' : 'аудиозвонок'}</p>
+            <div className="call-actions">
+              <button type="button" className="call-accept" disabled={callBusy} onClick={() => void acceptCall()}>
+                принять
+              </button>
+              <button type="button" className="call-decline" disabled={callBusy} onClick={() => void declineCall()}>
+                отклонить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeCall && (
+        <div className="call-backdrop">
+          <div className={`call-dialog active-call-dialog ${activeCall.type === 'video' ? 'video-call-dialog' : ''}`}>
+            <div className="call-dialog-top">
+              <span className="call-kicker">{activeCall.type === 'video' ? 'ВИДЕОЗВОНОК' : 'АУДИОЗВОНОК'}</span>
+              <span className="call-state">{activeCall.status === 'calling' ? 'вызов...' : activeCall.status === 'connecting' ? 'соединяем...' : 'на связи'}</span>
+            </div>
+            <h2>{activeCall.peerName}</h2>
+            {activeCall.type === 'video' ? (
+              <div className="call-video-stage">
+                <video id="rhythm-remote-video" autoPlay playsInline className="call-remote-video" />
+                <video id="rhythm-local-video" autoPlay muted playsInline className="call-local-video" />
+              </div>
+            ) : (
+              <>
+                <div className="call-audio-orb">{activeCall.peerName.slice(0, 1).toUpperCase()}</div>
+                <audio id="rhythm-remote-audio" autoPlay />
+              </>
+            )}
+            <p>{activeCall.status === 'calling' ? 'ожидаем ответа собеседника' : 'соединение защищено транспортом WebRTC'}</p>
+            <button type="button" className="call-hangup" onClick={() => void endCall()}>
+              завершить звонок
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function RhythmCommunity({
+  userId,
+  initialSection = 'groups',
+  initialGroupId = null,
+  initialChannelId = null,
+  onClose,
+  onDataChanged,
+}: {
+  userId: string;
+  initialSection?: 'groups' | 'channels';
+  initialGroupId?: string | null;
+  initialChannelId?: string | null;
+  onClose?: () => void;
+  onDataChanged?: () => void;
+}) {
+  const [section, setSection] = useState<'groups' | 'channels'>(initialSection);
+  const [groups, setGroups] = useState<GroupSummary[]>([]);
+  const [channels, setChannels] = useState<ChannelSummary[]>([]);
+  const [selectedGroup, setSelectedGroup] = useState<GroupSummary | null>(null);
+  const [selectedChannel, setSelectedChannel] = useState<ChannelSummary | null>(null);
+  const [groupMessages, setGroupMessages] = useState<GroupMessage[]>([]);
+  const [posts, setPosts] = useState<ChannelPost[]>([]);
+  const [groupTitle, setGroupTitle] = useState('');
+  const [groupUsernames, setGroupUsernames] = useState('');
+  const [channelTitle, setChannelTitle] = useState('');
+  const [channelSlug, setChannelSlug] = useState('');
+  const [channelDescription, setChannelDescription] = useState('');
+  const [composer, setComposer] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [notice, setNotice] = useState('');
+  const groupEndRef = useRef<HTMLDivElement>(null);
+  const [groupPinnedMessages, setGroupPinnedMessages] = useState<PinnedMessage[]>([]);
+  const [groupPinBusyId, setGroupPinBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
+
+  const loadGroups = useCallback(async () => {
+    const { data: memberships, error: membershipError } = await supabase
+      .from('conversation_members')
+      .select('conversation_id, role')
+      .eq('user_id', userId);
+    if (membershipError) throw membershipError;
+
+    const ids = [...new Set((memberships ?? []).map((row) => row.conversation_id))];
+    if (!ids.length) {
+      setGroups([]);
+      setSelectedGroup(null);
+      return;
+    }
+
+    const { data: conversationRows, error } = await supabase
+      .from('conversations')
+      .select('id, title, created_at')
+      .in('id', ids)
+      .eq('kind', 'group')
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+
+    const rows = conversationRows ?? [];
+    const { data: memberRows, error: memberError } = await supabase
+      .from('conversation_members')
+      .select('conversation_id')
+      .in('conversation_id', rows.map((row) => row.id));
+    if (memberError) throw memberError;
+
+    const counts = new Map<string, number>();
+    for (const row of memberRows ?? []) {
+      counts.set(row.conversation_id, (counts.get(row.conversation_id) ?? 0) + 1);
+    }
+
+    const list = rows.map((row) => ({
+      id: row.id,
+      title: row.title ?? 'группа без названия',
+      created_at: row.created_at,
+      memberCount: counts.get(row.id) ?? 0,
+      myRole: ((memberships ?? []).find((membership) => membership.conversation_id === row.id)?.role ?? 'member') as GroupSummary['myRole'],
+    }));
+
+    setGroups(list);
+    setSelectedGroup((current) => {
+      if (current && list.some((item) => item.id === current.id)) {
+        return list.find((item) => item.id === current.id) ?? null;
+      }
+      return list[0] ?? null;
+    });
+  }, [userId]);
+
+  const loadChannels = useCallback(async () => {
+    const { data: channelRows, error } = await supabase
+      .from('channels')
+      .select('id, title, slug, description, owner_id, is_public')
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+
+    const ids = (channelRows ?? []).map((row) => row.id);
+    let joinedIds = new Set<string>();
+    if (ids.length) {
+      const { data: memberships, error: memberError } = await supabase
+        .from('channel_members')
+        .select('channel_id')
+        .eq('user_id', userId)
+        .in('channel_id', ids);
+      if (memberError) throw memberError;
+      joinedIds = new Set((memberships ?? []).map((row) => row.channel_id));
+    }
+
+    const list = (channelRows ?? []).map((row) => ({
+      ...row,
+      joined: joinedIds.has(row.id),
+    }));
+    setChannels(list);
+    setSelectedChannel((current) => {
+      if (current && list.some((item) => item.id === current.id)) {
+        return list.find((item) => item.id === current.id) ?? null;
+      }
+      return list[0] ?? null;
+    });
+  }, [userId]);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    Promise.all([loadGroups(), loadChannels()])
+      .catch((error) => {
+        if (active) setNotice(makeError(error, 'не удалось загрузить сообщества'));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [loadGroups, loadChannels]);
+
+  useEffect(() => {
+    if (!initialGroupId || !groups.length) return;
+    const match = groups.find((group) => group.id === initialGroupId);
+    if (match) setSelectedGroup(match);
+  }, [initialGroupId, groups]);
+
+  useEffect(() => {
+    if (!initialChannelId || !channels.length) return;
+    const match = channels.find((channel) => channel.id === initialChannelId);
+    if (match) setSelectedChannel(match);
+  }, [initialChannelId, channels]);
+
+  const loadGroupMessages = useCallback(async (conversationId: string) => {
+    const { data, error } = await supabase
+      .from('messages')
+      .select('id, conversation_id, sender_id, content, message_type, created_at, media_path, mime_type, file_size, duration_seconds')
+      .eq('conversation_id', conversationId)
+      .is('deleted_at', null)
+      .order('created_at', { ascending: true })
+      .limit(100);
+    if (error) throw error;
+
+    const list = await Promise.all((data ?? []).map(async (message) => {
+      let mediaUrl: string | null = null;
+      if (message.media_path) {
+        const { data: signed } = await supabase.storage
+          .from('chat-media')
+          .createSignedUrl(message.media_path, 3600);
+        mediaUrl = signed?.signedUrl ?? null;
+      }
+      return { ...message, mediaUrl } as GroupMessage;
+    }));
+    setGroupMessages(list);
+  }, []);
+
+  const loadGroupPins = useCallback(async (conversationId: string) => {
+    const { data: pins, error } = await supabase
+      .from('conversation_pins')
+      .select('message_id, pinned_at')
+      .eq('conversation_id', conversationId)
+      .order('pinned_at', { ascending: false })
+      .limit(10);
+    if (error) {
+      setNotice(`не удалось загрузить закрепы: ${error.message}`);
+      setGroupPinnedMessages([]);
+      return;
+    }
+    const rows = pins ?? [];
+    if (!rows.length) {
+      setGroupPinnedMessages([]);
+      return;
+    }
+    const { data: messages, error: messageError } = await supabase
+      .from('messages')
+      .select('id, conversation_id, sender_id, content, message_type, created_at, deleted_at, media_path, mime_type, file_size, duration_seconds')
+      .in('id', rows.map((pin: { message_id: string }) => pin.message_id))
+      .is('deleted_at', null);
+    if (messageError) {
+      setNotice(messageError.message);
+      return;
+    }
+    const map = new Map<string, Message>((((messages ?? []) as Message[]).map((message) => [message.id, message] as [string, Message])));
+    setGroupPinnedMessages(rows.map((pin: { message_id: string; pinned_at: string }) => {
+      const message = map.get(pin.message_id);
+      return message ? { ...message, pinned_at: pin.pinned_at } : null;
+    }).filter((item: PinnedMessage | null): item is PinnedMessage => Boolean(item)));
+  }, []);
+
+  async function toggleGroupPin(message: GroupMessage) {
+    if (!selectedGroup || groupPinBusyId) return;
+    setGroupPinBusyId(message.id);
+    const isPinned = groupPinnedMessages.some((item) => item.id === message.id);
+    const request = isPinned
+      ? supabase.from('conversation_pins').delete().eq('conversation_id', selectedGroup.id).eq('message_id', message.id)
+      : supabase.from('conversation_pins').insert({ conversation_id: selectedGroup.id, message_id: message.id, pinned_by: userId });
+    const { error } = await request;
+    if (error) setNotice(error.message);
+    else await loadGroupPins(selectedGroup.id);
+    setGroupPinBusyId(null);
+  }
+
+  useEffect(() => {
+    if (section !== 'groups' || !selectedGroup) {
+      setGroupMessages([]);
+      return;
+    }
+
+    void loadGroupMessages(selectedGroup.id).catch((error) => {
+      setNotice(makeError(error, 'не удалось загрузить сообщения группы'));
+    });
+    void loadGroupPins(selectedGroup.id);
+
+    const channel = supabase
+      .channel(`rhythm-group-${selectedGroup.id}`)
+      .on('postgres_changes', {
+        event: '*', schema: 'public', table: 'messages',
+        filter: `conversation_id=eq.${selectedGroup.id}`,
+      }, () => { void loadGroupMessages(selectedGroup.id); })
+      .on('postgres_changes', {
+        event: '*', schema: 'public', table: 'conversation_pins',
+        filter: `conversation_id=eq.${selectedGroup.id}`,
+      }, () => { void loadGroupPins(selectedGroup.id); })
+      .subscribe();
+
+    return () => { void supabase.removeChannel(channel); };
+  }, [section, selectedGroup, loadGroupMessages, loadGroupPins]);
+
+  const loadChannelPosts = useCallback(async (channelId: string) => {
+    const { data, error } = await supabase
+      .from('channel_posts')
+      .select('id, channel_id, author_id, post_type, content, created_at')
+      .eq('channel_id', channelId)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw error;
+
+    const rows = data ?? [];
+    const authorIds = [...new Set(rows.map((row) => row.author_id))];
+    const { data: profileRows, error: profileError } = authorIds.length
+      ? await supabase.from('profiles').select('id, username, display_name, avatar_url').in('id', authorIds)
+      : { data: [], error: null };
+    if (profileError) throw profileError;
+
+    const profileMap = new Map((profileRows ?? []).map((profile) => [profile.id, profile]));
+    setPosts(rows.map((row) => ({ ...row, author: profileMap.get(row.author_id) })));
+  }, []);
+
+  useEffect(() => {
+    if (section !== 'channels' || !selectedChannel || !selectedChannel.joined) {
+      setPosts([]);
+      return;
+    }
+
+    void loadChannelPosts(selectedChannel.id).catch((error) => {
+      setNotice(makeError(error, 'не удалось загрузить публикации'));
+    });
+
+    const channel = supabase
+      .channel(`rhythm-channel-posts-${selectedChannel.id}`)
+      .on('postgres_changes', {
+        event: '*', schema: 'public', table: 'channel_posts',
+        filter: `channel_id=eq.${selectedChannel.id}`,
+      }, () => { void loadChannelPosts(selectedChannel.id); })
+      .subscribe();
+
+    return () => { void supabase.removeChannel(channel); };
+  }, [section, selectedChannel, loadChannelPosts]);
+
+  useEffect(() => {
+    groupEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [groupMessages]);
+
+  async function deleteOrLeaveGroup() {
+    if (!selectedGroup || busy) return;
+    const owner = selectedGroup.myRole === 'owner';
+    const prompt = owner
+      ? 'удалить группу для всех участников? переписка группы тоже будет удалена.'
+      : 'покинуть эту группу? она исчезнет из твоего списка.';
+    if (!window.confirm(prompt)) return;
+
+    setBusy(true);
+    try {
+      const { error } = await supabase.rpc(
+        owner ? 'delete_group_conversation' : 'leave_group',
+        { p_conversation_id: selectedGroup.id },
+      );
+      if (error) throw error;
+      setSelectedGroup(null);
+      setGroupMessages([]);
+      setGroupPinnedMessages([]);
+      await loadGroups();
+      onDataChanged?.();
+      setNotice(owner ? 'группа удалена' : 'ты покинул группу');
+    } catch (error) {
+      setNotice(makeError(error, 'не удалось удалить или покинуть группу'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteOrLeaveChannel() {
+    if (!selectedChannel || busy) return;
+    const owner = selectedChannel.owner_id === userId;
+    if (!owner && !selectedChannel.joined) return;
+    const prompt = owner
+      ? 'удалить канал и все его публикации для всех подписчиков?'
+      : 'отписаться от этого канала?';
+    if (!window.confirm(prompt)) return;
+
+    setBusy(true);
+    try {
+      const { error } = await supabase.rpc(
+        owner ? 'delete_channel' : 'leave_channel',
+        { p_channel_id: selectedChannel.id },
+      );
+      if (error) throw error;
+      setSelectedChannel(null);
+      setPosts([]);
+      await loadChannels();
+      onDataChanged?.();
+      setNotice(owner ? 'канал удалён' : 'ты отписался от канала');
+    } catch (error) {
+      setNotice(makeError(error, 'не удалось удалить или покинуть канал'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createGroup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = groupTitle.trim();
+    const usernames = [...new Set(groupUsernames.toLowerCase().split(/[\s,;]+/).map((item) => item.replace(/^@/, '')).filter(Boolean))];
+    if (!title || !usernames.length) {
+      setNotice('укажи название группы и хотя бы один username участника');
+      return;
+    }
+
+    setBusy(true);
+    setNotice('');
+    try {
+      const { data: profiles, error: searchError } = await supabase
+        .from('profiles')
+        .select('id, username')
+        .in('username', usernames);
+      if (searchError) throw searchError;
+      const found = profiles ?? [];
+      const missing = usernames.filter((name) => !found.some((profile) => profile.username === name));
+      if (missing.length) throw new Error(`не найдены username: ${missing.map((name) => '@' + name).join(', ')}`);
+      const memberIds = found.map((profile) => profile.id).filter((id) => id !== userId);
+      if (!memberIds.length) throw new Error('добавь другого пользователя, а не только себя');
+
+      const { data, error } = await supabase.rpc('create_group_conversation', {
+        p_title: title,
+        p_member_ids: memberIds,
+      });
+      if (error) throw error;
+
+      setGroupTitle('');
+      setGroupUsernames('');
+      await loadGroups();
+      const { data: created } = await supabase
+        .from('conversations')
+        .select('id, title, created_at')
+        .eq('id', data)
+        .maybeSingle();
+      if (created) setSelectedGroup({ ...created, memberCount: memberIds.length + 1, myRole: 'owner' });
+      setSection('groups');
+      onDataChanged?.();
+      setNotice('группа создана');
+    } catch (error) {
+      setNotice(makeError(error, 'не удалось создать группу'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createChannel(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = channelTitle.trim();
+    const slug = channelSlug.trim().toLowerCase().replace(/^@/, '');
+    if (!title || !/^[a-z0-9_]{3,32}$/.test(slug)) {
+      setNotice('slug канала: 3–32 символа, латинские буквы, цифры и _');
+      return;
+    }
+
+    setBusy(true);
+    setNotice('');
+    try {
+      const { data, error } = await supabase.rpc('create_channel', {
+        p_title: title,
+        p_slug: slug,
+        p_description: channelDescription.trim(),
+        p_is_public: true,
+      });
+      if (error) throw error;
+      setChannelTitle('');
+      setChannelSlug('');
+      setChannelDescription('');
+      await loadChannels();
+      const { data: channel } = await supabase
+        .from('channels')
+        .select('id, title, slug, description, owner_id, is_public')
+        .eq('id', data)
+        .maybeSingle();
+      if (channel) setSelectedChannel({ ...channel, joined: true });
+      setSection('channels');
+      onDataChanged?.();
+      setNotice('канал создан');
+    } catch (error) {
+      const message = makeError(error, 'не удалось создать канал');
+      setNotice(message.includes('channel_slug_taken') ? 'этот адрес канала уже занят' : message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function joinChannel(channel: ChannelSummary) {
+    setBusy(true);
+    setNotice('');
+    const { error } = await supabase.rpc('join_channel', { p_channel_id: channel.id });
+    if (error) {
+      setNotice(error.message);
+    } else {
+      await loadChannels();
+      setSelectedChannel({ ...channel, joined: true });
+      onDataChanged?.();
+      setNotice('ты подписался на канал');
+    }
+    setBusy(false);
+  }
+
+  async function sendGroupMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const content = composer.trim();
+    if (!content || !selectedGroup) return;
+    setBusy(true);
+    const { error } = await supabase.from('messages').insert({
+      conversation_id: selectedGroup.id,
+      sender_id: userId,
+      message_type: 'text',
+      content,
+    });
+    if (error) setNotice(error.message);
+    else {
+      setComposer('');
+      await loadGroupMessages(selectedGroup.id);
+    }
+    setBusy(false);
+  }
+
+  async function sendChannelPost(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const content = composer.trim();
+    if (!content || !selectedChannel || !selectedChannel.joined) return;
+    setBusy(true);
+    const { error } = await supabase.from('channel_posts').insert({
+      channel_id: selectedChannel.id,
+      author_id: userId,
+      post_type: 'text',
+      content,
+    });
+    if (error) setNotice(error.message);
+    else {
+      setComposer('');
+      await loadChannelPosts(selectedChannel.id);
+    }
+    setBusy(false);
+  }
+
+  async function addGroupMembers() {
+    if (!selectedGroup) return;
+    const usernames = [...new Set(groupUsernames.toLowerCase().split(/[\s,;]+/).map((item) => item.replace(/^@/, '')).filter(Boolean))];
+    if (!usernames.length) {
+      setNotice('введи username участников');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const { data: profiles, error } = await supabase
+        .from('profiles').select('id, username').in('username', usernames);
+      if (error) throw error;
+      const found = profiles ?? [];
+      const missing = usernames.filter((name) => !found.some((profile) => profile.username === name));
+      if (missing.length) throw new Error(`не найдены: ${missing.map((name) => '@' + name).join(', ')}`);
+
+      const { error: addError } = await supabase.rpc('add_group_members', {
+        p_conversation_id: selectedGroup.id,
+        p_member_ids: found.map((profile) => profile.id),
+      });
+      if (addError) throw addError;
+      setGroupUsernames('');
+      await loadGroups();
+      setNotice('участники добавлены');
+    } catch (error) {
+      setNotice(makeError(error, 'не удалось добавить участников'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const currentGroup = selectedGroup;
+  const currentChannel = selectedChannel;
+
+  return (
+    <div className="community-page">
+      <div className="community-heading">
+        <div>
+          <span className="community-kicker">RHYTHM</span>
+          <h1>{section === 'groups' ? 'группы' : 'каналы'}</h1>
+          <p>пространства общения и публикаций</p>
+        </div>
+        <div className="community-heading-actions">
+          <div className="community-switch">
+            <button type="button" className={section === 'groups' ? 'active' : ''} onClick={() => setSection('groups')}>группы</button>
+            <button type="button" className={section === 'channels' ? 'active' : ''} onClick={() => setSection('channels')}>каналы</button>
+          </div>
+          <button type="button" className="community-close-button" onClick={() => onClose?.()}>← назад к чатам</button>
+        </div>
+      </div>
+
+      <div className="community-layout">
+        <aside className="community-list-panel">
+          {section === 'groups' ? (
+            <>
+              <form className="community-create-form" onSubmit={createGroup}>
+                <strong>создать группу</strong>
+                <input value={groupTitle} onChange={(event) => setGroupTitle(event.target.value)} placeholder="название группы" maxLength={80} required />
+                <input value={groupUsernames} onChange={(event) => setGroupUsernames(event.target.value)} placeholder="username через запятую" required />
+                <button type="submit" disabled={busy}>{busy ? 'создаём...' : 'создать группу'}</button>
+              </form>
+              <div className="community-items">
+                {loading ? <p className="community-muted">загружаем...</p> : groups.length ? groups.map((group) => (
+                  <button type="button" key={group.id} className={`community-item ${currentGroup?.id === group.id ? 'selected' : ''}`} onClick={() => setSelectedGroup(group)}>
+                    <span className="community-item-avatar">♧</span>
+                    <span><strong>{group.title}</strong><small>{group.memberCount} участников</small></span>
+                  </button>
+                )) : <p className="community-muted">пока нет групп. создай первую выше.</p>}
+              </div>
+            </>
+          ) : (
+            <>
+              <form className="community-create-form" onSubmit={createChannel}>
+                <strong>создать канал</strong>
+                <input value={channelTitle} onChange={(event) => setChannelTitle(event.target.value)} placeholder="название канала" maxLength={80} required />
+                <input value={channelSlug} onChange={(event) => setChannelSlug(event.target.value)} placeholder="адрес, например rhythm_news" maxLength={32} required />
+                <input value={channelDescription} onChange={(event) => setChannelDescription(event.target.value)} placeholder="описание (необязательно)" maxLength={1000} />
+                <button type="submit" disabled={busy}>{busy ? 'создаём...' : 'создать канал'}</button>
+              </form>
+              <div className="community-items">
+                {loading ? <p className="community-muted">загружаем...</p> : channels.length ? channels.map((channel) => (
+                  <button type="button" key={channel.id} className={`community-item ${currentChannel?.id === channel.id ? 'selected' : ''}`} onClick={() => setSelectedChannel(channel)}>
+                    <span className="community-item-avatar">◈</span>
+                    <span><strong>{channel.title}</strong><small>/{channel.slug} · {channel.joined ? 'подписан' : 'публичный'}</small></span>
+                  </button>
+                )) : <p className="community-muted">пока нет каналов. создай первый выше.</p>}
+              </div>
+            </>
+          )}
+        </aside>
+
+        <section className="community-content">
+          {section === 'groups' ? (
+            currentGroup ? (
+              <>
+                <header className="community-content-header">
+                  <div className="community-item-avatar large">♧</div>
+                  <div><h2>{currentGroup.title}</h2><span>{currentGroup.memberCount} участников · группа</span></div>
+                  <div className="community-header-actions">
+                    <button type="button" className="community-danger-action" disabled={busy} onClick={() => void deleteOrLeaveGroup()}>
+                      {currentGroup.myRole === 'owner' ? 'удалить группу' : 'покинуть группу'}
+                    </button>
+                  </div>
+                </header>
+                <div className="group-member-add">
+                  <input value={groupUsernames} onChange={(event) => setGroupUsernames(event.target.value)} placeholder="username новых участников через запятую" />
+                  <button type="button" disabled={busy} onClick={() => void addGroupMembers()}>добавить</button>
+                </div>
+                {groupPinnedMessages.length > 0 && (
+                  <div className="pinned-messages-bar community-pinned-bar">
+                    <div className="pinned-bar-label"><span>⌖</span> закреплённые сообщения</div>
+                    <div className="pinned-bar-items">
+                      {groupPinnedMessages.map((pinned) => (
+                        <button key={pinned.id} type="button" className="pinned-message-chip" onClick={() => document.getElementById(`rhythm-group-message-${pinned.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
+                          {pinned.message_type === 'text' ? pinned.content.slice(0, 64) : pinned.mime_type === 'image/gif' ? 'GIF' : 'вложение'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="community-message-list">
+                  {groupMessages.map((message) => (
+                    <article className={`community-message ${message.sender_id === userId ? 'mine' : ''}`} key={message.id} id={`rhythm-group-message-${message.id}`}>
+                      <div className="community-message-meta">
+                        {message.sender_id === userId ? 'ты' : 'участник'} · {formatDate(message.created_at)}
+                        <button type="button" className={`community-pin-button ${groupPinnedMessages.some((item) => item.id === message.id) ? 'is-pinned' : ''}`} disabled={groupPinBusyId === message.id} onClick={() => void toggleGroupPin(message)}>
+                          {groupPinnedMessages.some((item) => item.id === message.id) ? 'открепить' : 'закрепить'}
+                        </button>
+                      </div>
+                      {message.message_type === 'text' ? <p>{message.content}</p> : <CommunityAttachment message={message} />}
+                    </article>
+                  ))}
+                  {!groupMessages.length && <p className="community-muted centered">здесь пока нет сообщений. начни общение.</p>}
+                  <div ref={groupEndRef} />
+                </div>
+                <RecorderControls conversationId={currentGroup.id} userId={userId} disabled={busy} onSent={() => void loadGroupMessages(currentGroup.id)} />
+                <form className="community-composer" onSubmit={(event) => void sendGroupMessage(event)}>
+                  <GifUploadButton conversationId={currentGroup.id} userId={userId} disabled={busy} onSent={() => void loadGroupMessages(currentGroup.id)} />
+                  <textarea value={composer} onChange={(event) => setComposer(event.target.value)} placeholder="сообщение в группу..." rows={1} />
+                  <button type="submit" disabled={busy || !composer.trim()}>отправить</button>
+                </form>
+              </>
+            ) : <div className="community-empty"><span>♧</span><h2>групповые чаты</h2><p>создай группу или выбери существующую из списка.</p></div>
+          ) : (
+            currentChannel ? (
+              <>
+                <header className="community-content-header">
+                  <div className="community-item-avatar large">◈</div>
+                  <div><h2>{currentChannel.title}</h2><span>/{currentChannel.slug}</span></div>
+                  {!currentChannel.joined && <button type="button" className="channel-join-button" disabled={busy} onClick={() => void joinChannel(currentChannel)}>подписаться</button>}
+                  {currentChannel.joined && (
+                    <button type="button" className="community-danger-action" disabled={busy} onClick={() => void deleteOrLeaveChannel()}>
+                      {currentChannel.owner_id === userId ? 'удалить канал' : 'отписаться'}
+                    </button>
+                  )}
+                </header>
+                {currentChannel.description && <p className="channel-description">{currentChannel.description}</p>}
+                <div className="channel-post-list">
+                  {currentChannel.joined ? (
+                    posts.length ? posts.map((post) => (
+                      <article className="channel-post" key={post.id}>
+                        <div className="channel-post-author">{post.author?.display_name || post.author?.username || 'автор'} <span>{formatDate(post.created_at)}</span></div>
+                        <p>{post.content}</p>
+                      </article>
+                    )) : <p className="community-muted centered">в канале пока нет публикаций.</p>
+                  ) : <div className="community-empty"><span>◈</span><h2>публичный канал</h2><p>подпишись, чтобы читать публикации.</p></div>}
+                </div>
+                {currentChannel.joined && currentChannel.owner_id === userId && (
+                  <form className="community-composer" onSubmit={(event) => void sendChannelPost(event)}>
+                    <textarea value={composer} onChange={(event) => setComposer(event.target.value)} placeholder="новая публикация..." rows={1} />
+                    <button type="submit" disabled={busy || !composer.trim()}>опубликовать</button>
+                  </form>
+                )}
+                {currentChannel.joined && currentChannel.owner_id !== userId && (
+                  <p className="channel-readonly-note">публиковать могут владелец и администраторы канала</p>
+                )}
+              </>
+            ) : <div className="community-empty"><span>◈</span><h2>каналы rhythm</h2><p>создай канал или выбери доступный из списка.</p></div>
+          )}
+        </section>
+      </div>
+
+      {notice && <div className="community-notice"><span>{notice}</span><button type="button" onClick={() => setNotice('')}>×</button></div>}
+    </div>
+  );
+}
+
+function CommunityAttachment({ message }: { message: GroupMessage }) {
+  if (message.message_type === 'voice') {
+    return message.mediaUrl
+      ? <audio controls preload="metadata" src={message.mediaUrl} />
+      : <span className="media-loading">голосовое сообщение</span>;
+  }
+  if (message.message_type === 'video_note') {
+    return message.mediaUrl
+      ? <video className="community-video-note" controls playsInline preload="metadata" src={message.mediaUrl} />
+      : <span className="media-loading">видеокружок</span>;
+  }
+  if (message.mime_type?.startsWith('image/')) {
+    return message.mediaUrl
+      ? <img className="community-gif-image" src={message.mediaUrl} alt="GIF" loading="lazy" />
+      : <span className="media-loading">GIF загружается...</span>;
+  }
+  return <p>вложение</p>;
+}
+
