@@ -3056,3 +3056,45 @@ textarea:focus-visible {
     flex: 0 0 auto;
   }
 }
+
+/* Admin user lookup: give the username field most of the row and keep the
+   action button compact so the full handle remains easy to read. */
+.app-shell .admin-user-search {
+  width: 100%;
+  min-width: 0;
+  gap: 8px;
+}
+
+.app-shell .admin-user-search input {
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 0;
+  height: 42px;
+  padding: 0 13px;
+  font-size: 12px;
+}
+
+.app-shell .admin-user-search > .save-profile-button {
+  width: auto;
+  min-width: 70px;
+  max-width: 78px;
+  min-height: 36px;
+  flex: 0 0 74px;
+  padding: 8px 9px;
+  font-size: 10px;
+  line-height: 1.1;
+  white-space: nowrap;
+  border-radius: 10px;
+}
+
+@media (max-width: 420px) {
+  .app-shell .admin-user-search { gap: 6px; }
+  .app-shell .admin-user-search input { padding: 0 10px; font-size: 11px; }
+  .app-shell .admin-user-search > .save-profile-button {
+    min-width: 64px;
+    max-width: 68px;
+    flex-basis: 66px;
+    padding: 7px 6px;
+    font-size: 9px;
+  }
+}
