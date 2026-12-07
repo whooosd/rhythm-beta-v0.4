@@ -25,6 +25,21 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
   notification_sound_enabled: true,
 };
 
+const THEME_OPTIONS: Array<{ value: UserSettings['theme']; label: string; note: string }> = [
+  { value: 'dark', label: 'тёмная', note: 'глубокий графит' },
+  { value: 'midnight', label: 'полночь', note: 'почти чёрная' },
+  { value: 'light', label: 'светлая', note: 'мягкая светлая' },
+];
+
+const ACCENT_OPTIONS: Array<{ value: UserSettings['accent_color']; label: string; color: string }> = [
+  { value: 'violet', label: 'фиолетовый', color: '#a855f7' },
+  { value: 'blue', label: 'синий', color: '#3989ef' },
+  { value: 'green', label: 'зелёный', color: '#20a77a' },
+  { value: 'pink', label: 'розовый', color: '#db579d' },
+  { value: 'orange', label: 'оранжевый', color: '#d88438' },
+  { value: 'gray', label: 'серый', color: '#8794a8' },
+];
+
 type Profile = {
   id: string;
   username: string;
@@ -302,6 +317,9 @@ export default function App() {
   const [cloudPasswordConfirm, setCloudPasswordConfirm] = useState('');
   const [cloudPasswordCurrent, setCloudPasswordCurrent] = useState('');
   const [cloudPasswordBusy, setCloudPasswordBusy] = useState(false);
+  const [cloudPasswordStatusLoading, setCloudPasswordStatusLoading] = useState(false);
+  const [cloudPasswordStatusLoaded, setCloudPasswordStatusLoaded] = useState(false);
+  const [cloudPasswordStatusMessage, setCloudPasswordStatusMessage] = useState('');
 
   // Avatar editor
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
@@ -596,6 +614,14 @@ export default function App() {
 
   useEffect(() => {
     if (!session) {
+      setCloudPasswordEnabled(false);
+      setCloudPasswordStatusLoaded(false);
+      setCloudPasswordStatusMessage('');
+    }
+  }, [session?.user.id]);
+
+  useEffect(() => {
+    if (!session) {
       setMyRole('user');
       setAdminTarget(null);
       return;
@@ -616,26 +642,47 @@ export default function App() {
 
   async function saveUserSetting<K extends keyof UserSettings>(key: K, value: UserSettings[K]) {
     if (!session) return;
+    const previousValue = userSettings[key];
     setUserSettings((current) => ({ ...current, [key]: value }));
     if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean(value));
     setSettingsBusy(true);
+
     const write = settingsQueueRef.current.catch(() => undefined).then(async () => {
       const { error } = await supabase
         .from('user_settings')
-        .update({ [key]: value, updated_at: new Date().toISOString() } as never)
-        .eq('user_id', session.user.id);
-      if (error) {
-        // Read the persisted value instead of reverting to a stale slider value.
-        const { data } = await supabase.from('user_settings').select(String(key)).eq('user_id', session.user.id).maybeSingle();
-        if (data && key in data) {
-          setUserSettings((current) => ({ ...current, [key]: (data as Record<string, unknown>)[key] }));
-          if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean((data as Record<string, unknown>)[key]));
-        }
-        setNotice(`не удалось сохранить настройку: ${error.message}`);
+        .upsert(
+          { user_id: session.user.id, [key]: value, updated_at: new Date().toISOString() } as never,
+          { onConflict: 'user_id' },
+        );
+
+      if (!error) return;
+
+      // Restore the last value confirmed by the database, not a stale optimistic value.
+      const { data: persisted, error: readError } = await supabase
+        .from('user_settings')
+        .select(String(key))
+        .eq('user_id', session.user.id)
+        .maybeSingle();
+
+      if (!readError && persisted && key in persisted) {
+        const persistedValue = (persisted as Record<string, unknown>)[key] as UserSettings[K];
+        setUserSettings((current) => ({ ...current, [key]: persistedValue }));
+        if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean(persistedValue));
+      } else {
+        setUserSettings((current) => current[key] === value ? { ...current, [key]: previousValue } : current);
+        if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean(previousValue));
       }
+      throw error;
     });
+
     settingsQueueRef.current = write;
-    try { await write; } finally { setSettingsBusy(false); }
+    try {
+      await write;
+    } catch (error) {
+      setNotice(`не удалось сохранить настройку: ${makeError(error, 'ошибка базы данных')}. проверь RLS таблицы user_settings.`);
+    } finally {
+      setSettingsBusy(false);
+    }
   }
 
   async function loadGiftData() {
@@ -688,17 +735,45 @@ export default function App() {
 
   async function loadCloudPasswordStatus() {
     if (!session || !deviceReady) return;
-    const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
-      body: { action: 'cloud_password_status', device_key: getPersistentDeviceKey(deviceKeyRef) },
-    });
-    if (error) {
-      setNotice(`не удалось проверить облачный пароль: ${makeError(error, 'ошибка сервера')}`);
-      return;
+    setCloudPasswordStatusLoading(true);
+    setCloudPasswordStatusMessage('');
+    try {
+      const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+        body: { action: 'cloud_password_status', device_key: getPersistentDeviceKey(deviceKeyRef) },
+      });
+      if (error || data?.error) {
+        const message = makeError(error ?? data?.error, 'ошибка сервера');
+        setCloudPasswordStatusLoaded(false);
+        setCloudPasswordStatusMessage(`не удалось проверить статус: ${message}`);
+        setNotice(`не удалось проверить облачный пароль: ${message}`);
+        return;
+      }
+      setCloudPasswordEnabled(Boolean(data?.enabled));
+      setCloudPasswordStatusLoaded(true);
+      setCloudPasswordStatusMessage(Boolean(data?.enabled)
+        ? 'защита включена: на новом устройстве после кода из почты потребуется облачный пароль.'
+        : 'защита выключена: после кода из почты вход завершится без дополнительного пароля.');
+    } catch (error) {
+      const message = makeError(error, 'ошибка соединения');
+      setCloudPasswordStatusLoaded(false);
+      setCloudPasswordStatusMessage(`не удалось проверить статус: ${message}`);
+      setNotice(`не удалось проверить облачный пароль: ${message}`);
+    } finally {
+      setCloudPasswordStatusLoading(false);
     }
-    setCloudPasswordEnabled(Boolean(data?.enabled));
   }
 
   async function saveCloudPassword() {
+    if (!session || !deviceReady) return;
+    if (!deviceIsTrusted) {
+      setNotice('включить или изменить облачный пароль можно только с доверенного устройства');
+      return;
+    }
+    if (!cloudPasswordStatusLoaded) {
+      setNotice('сначала проверь статус облачного пароля');
+      return;
+    }
+    if (cloudPasswordBusy) return;
     if (!cloudPassword || cloudPassword.length < 8 || cloudPassword.length > 128) {
       setNotice('облачный пароль должен содержать от 8 до 128 символов');
       return;
@@ -708,43 +783,73 @@ export default function App() {
       return;
     }
     setCloudPasswordBusy(true);
-    const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
-      body: {
-        action: 'set_cloud_password',
-        device_key: getPersistentDeviceKey(deviceKeyRef),
-        password: cloudPassword,
-        current_password: cloudPasswordCurrent,
-      },
-    });
-    setCloudPasswordBusy(false);
-    if (error || !data?.enabled) {
-      setNotice(data?.error === 'current_cloud_password_invalid' ? 'текущий облачный пароль указан неверно' : makeError(error ?? data?.error, 'не удалось сохранить облачный пароль'));
-      return;
+    try {
+      const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+        body: {
+          action: 'set_cloud_password',
+          device_key: getPersistentDeviceKey(deviceKeyRef),
+          password: cloudPassword,
+          current_password: cloudPasswordCurrent,
+        },
+      });
+      if (error || !data?.enabled) {
+        setCloudPasswordStatusMessage('не удалось сохранить облачный пароль. проверь текущий пароль и подключение.');
+        setNotice(data?.error === 'current_cloud_password_invalid' ? 'текущий облачный пароль указан неверно' : makeError(error ?? data?.error, 'не удалось сохранить облачный пароль'));
+        return;
+      }
+      setCloudPasswordEnabled(true);
+      setCloudPasswordStatusLoaded(true);
+      setCloudPasswordStatusMessage('защита включена. на новом устройстве сначала потребуется код из почты, затем этот пароль.');
+      setCloudPassword('');
+      setCloudPasswordConfirm('');
+      setCloudPasswordCurrent('');
+      setNotice('облачный пароль включён. на новых устройствах он будет запрашиваться после кода из почты.');
+    } catch (error) {
+      setCloudPasswordStatusMessage('не удалось сохранить облачный пароль. проверь подключение и повтори попытку.');
+      setNotice(makeError(error, 'не удалось сохранить облачный пароль'));
+    } finally {
+      setCloudPasswordBusy(false);
     }
-    setCloudPasswordEnabled(true);
-    setCloudPassword('');
-    setCloudPasswordConfirm('');
-    setCloudPasswordCurrent('');
-    setNotice('облачный пароль включён. на новых устройствах он будет запрашиваться после кода из почты.');
   }
 
   async function disableCloudPassword() {
+    if (!session || !deviceReady) return;
+    if (!deviceIsTrusted) {
+      setNotice('отключить облачный пароль можно только с доверенного устройства');
+      return;
+    }
+    if (!cloudPasswordStatusLoaded || !cloudPasswordEnabled) {
+      setNotice('сначала проверь статус облачного пароля');
+      return;
+    }
+    if (cloudPasswordBusy) return;
     if (!cloudPasswordCurrent) {
       setNotice('введи текущий облачный пароль для отключения');
       return;
     }
     setCloudPasswordBusy(true);
-    const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
-      body: { action: 'disable_cloud_password', device_key: getPersistentDeviceKey(deviceKeyRef), current_password: cloudPasswordCurrent },
-    });
-    setCloudPasswordBusy(false);
-    if (error || data?.enabled !== false) {
-      setNotice(data?.error === 'current_cloud_password_invalid' ? 'текущий облачный пароль указан неверно' : makeError(error ?? data?.error, 'не удалось отключить облачный пароль'));
-      return;
+    try {
+      const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+        body: { action: 'disable_cloud_password', device_key: getPersistentDeviceKey(deviceKeyRef), current_password: cloudPasswordCurrent },
+      });
+      if (error || data?.enabled !== false) {
+        setCloudPasswordStatusMessage('не удалось отключить облачный пароль. проверь текущий пароль.');
+        setNotice(data?.error === 'current_cloud_password_invalid' ? 'текущий облачный пароль указан неверно' : makeError(error ?? data?.error, 'не удалось отключить облачный пароль'));
+        return;
+      }
+      setCloudPasswordEnabled(false);
+      setCloudPasswordStatusLoaded(true);
+      setCloudPasswordStatusMessage('защита выключена. новые устройства будут входить только после подтверждения кода из почты.');
+      setCloudPasswordCurrent('');
+      setCloudPassword('');
+      setCloudPasswordConfirm('');
+      setNotice('облачный пароль отключён');
+    } catch (error) {
+      setCloudPasswordStatusMessage('не удалось отключить облачный пароль. проверь подключение и повтори попытку.');
+      setNotice(makeError(error, 'не удалось отключить облачный пароль'));
+    } finally {
+      setCloudPasswordBusy(false);
     }
-    setCloudPasswordEnabled(false);
-    setCloudPasswordCurrent('');
-    setNotice('облачный пароль отключён');
   }
 
   async function verifyNewDevice(event: FormEvent<HTMLFormElement>) {
@@ -2783,7 +2888,7 @@ export default function App() {
           ) : activePage === 'settings' ? (
             <div className="profile-view settings-page-view">
               <div className="profile-card">
-                <div className="settings-page-heading"><span className="settings-page-kicker">RHYTHM</span><h1>настройки</h1><p>оформление, конфиденциальность и безопасность аккаунта</p></div>
+                <div className="settings-page-heading"><span className="settings-page-kicker">RHYTHM</span><h1>настройки</h1><p>оформление, чаты, конфиденциальность и безопасность аккаунта</p><span className="settings-sync-state">{settingsBusy ? 'сохраняем изменения…' : 'настройки синхронизированы с аккаунтом'}</span></div>
                 <div className="settings-quick-nav" aria-label="разделы настроек">
                   <button type="button" onClick={() => document.getElementById('settings-customization')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>◈ кастомизация</button>
                   <button type="button" onClick={() => document.getElementById('settings-chats')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>▤ настройки чатов</button>
@@ -2953,20 +3058,63 @@ export default function App() {
                     <div><strong>кастомизация</strong><small>оформление rhythm</small></div>
                     <span className="settings-section-icon">◈</span>
                   </div>
-                  <label className="settings-control">
-                    <span>тема приложения</span>
-                    <select value={userSettings.theme} onChange={(event) => void saveUserSetting('theme', event.target.value as UserSettings['theme'])}>
-                      <option value="dark">тёмная</option>
-                      <option value="midnight">полночь</option>
-                      <option value="light">светлая</option>
-                    </select>
-                  </label>
-                  <label className="settings-control">
-                    <span>акцентный цвет</span>
-                    <select value={userSettings.accent_color} onChange={(event) => void saveUserSetting('accent_color', event.target.value as UserSettings['accent_color'])}>
-                      <option value="violet">фиолетовый</option><option value="blue">синий</option><option value="green">зелёный</option><option value="pink">розовый</option><option value="orange">оранжевый</option><option value="gray">серый</option>
-                    </select>
-                  </label>
+                  <div className="appearance-picker-block">
+                    <div className="appearance-picker-heading">
+                      <strong>тема приложения</strong>
+                      <small>выбери основу оформления</small>
+                    </div>
+                    <div className="theme-choice-grid" role="group" aria-label="тема приложения">
+                      {THEME_OPTIONS.map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          className={`theme-choice ${userSettings.theme === option.value ? 'selected' : ''}`}
+                          aria-pressed={userSettings.theme === option.value}
+                          onClick={() => void saveUserSetting('theme', option.value)}
+                        >
+                          <span className={`theme-choice-preview theme-choice-preview-${option.value}`}>
+                            <span className="theme-preview-rail" />
+                            <span className="theme-preview-panel"><i /><i /><b /></span>
+                          </span>
+                          <span className="theme-choice-copy"><strong>{option.label}</strong><small>{option.note}</small></span>
+                          <span className="theme-choice-check" aria-hidden="true">{userSettings.theme === option.value ? '✓' : ''}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="appearance-picker-block">
+                    <div className="appearance-picker-heading">
+                      <strong>акцентный цвет</strong>
+                      <small>окрашивает фон, панели, навигацию и элементы управления</small>
+                    </div>
+                    <div className="accent-choice-grid" role="group" aria-label="акцентный цвет">
+                      {ACCENT_OPTIONS.map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          className={`accent-choice ${userSettings.accent_color === option.value ? 'selected' : ''}`}
+                          style={{ '--accent-choice-color': option.color } as CSSProperties}
+                          aria-label={`акцентный цвет: ${option.label}`}
+                          aria-pressed={userSettings.accent_color === option.value}
+                          onClick={() => void saveUserSetting('accent_color', option.value)}
+                        >
+                          <span className="accent-choice-dot" />
+                          <span>{option.label}</span>
+                          <span className="accent-choice-check" aria-hidden="true">{userSettings.accent_color === option.value ? '✓' : ''}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="appearance-live-preview">
+                    <div className="appearance-live-preview-heading"><span>предпросмотр</span><small>{THEME_OPTIONS.find((option) => option.value === userSettings.theme)?.label} · {ACCENT_OPTIONS.find((option) => option.value === userSettings.accent_color)?.label}</small></div>
+                    <div className="appearance-live-preview-row">
+                      <span className="appearance-live-avatar">r.</span>
+                      <span className="appearance-live-message"><strong>rhythm</strong><small>фон интерфейса адаптируется к выбранному цвету</small></span>
+                      <span className="appearance-live-pill">акцент</span>
+                    </div>
+                  </div>
                 </section>
 
                 <section id="settings-chats" className="settings-section">
@@ -2994,18 +3142,52 @@ export default function App() {
                     <span><strong>показывать статус «в сети»</strong><small>если выключено, другие не увидят твой онлайн</small></span>
                     <input type="checkbox" checked={userSettings.show_online_status} onChange={(event) => void saveUserSetting('show_online_status', event.target.checked)} />
                   </label>
-                  <div className="cloud-password-card">
-                    <div className="cloud-password-heading"><div><strong>облачный пароль</strong><small>необязательный дополнительный этап входа на новых устройствах</small></div><span className={cloudPasswordEnabled ? 'cloud-password-state on' : 'cloud-password-state'}>{cloudPasswordEnabled ? 'включён' : 'выключен'}</span></div>
-                    {cloudPasswordEnabled && (
-                      <label className="settings-control"><span>текущий облачный пароль</span><input type="password" value={cloudPasswordCurrent} onChange={(event) => setCloudPasswordCurrent(event.target.value)} autoComplete="current-password" placeholder="для смены или отключения" /></label>
-                    )}
-                    <label className="settings-control"><span>{cloudPasswordEnabled ? 'новый облачный пароль' : 'создать облачный пароль'}</span><input type="password" value={cloudPassword} onChange={(event) => setCloudPassword(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="не менее 8 символов" /></label>
-                    <label className="settings-control"><span>повторить облачный пароль</span><input type="password" value={cloudPasswordConfirm} onChange={(event) => setCloudPasswordConfirm(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="повтори пароль" /></label>
-                    <div className="cloud-password-actions">
-                      <button type="button" className="save-profile-button" disabled={!deviceIsTrusted || cloudPasswordBusy || !cloudPassword} onClick={() => void saveCloudPassword()}>{cloudPasswordBusy ? 'сохраняем...' : cloudPasswordEnabled ? 'изменить пароль' : 'включить облачный пароль'}</button>
-                      {cloudPasswordEnabled && <button type="button" className="chat-action-button delete" disabled={!deviceIsTrusted || cloudPasswordBusy || !cloudPasswordCurrent} onClick={() => void disableCloudPassword()}>отключить</button>}
+                  <div className={`cloud-password-card ${cloudPasswordEnabled ? 'is-enabled' : 'is-disabled'}`}>
+                    <div className="cloud-password-heading">
+                      <div className="cloud-password-title-wrap">
+                        <span className="cloud-password-icon" aria-hidden="true">⌑</span>
+                        <span><strong>облачный пароль</strong><small>необязательная защита входа на новых устройствах</small></span>
+                      </div>
+                      <span className={`cloud-password-state ${cloudPasswordEnabled ? 'on' : ''}`}>
+                        {cloudPasswordStatusLoading ? 'проверяем' : !cloudPasswordStatusLoaded ? 'не проверен' : cloudPasswordEnabled ? 'включён' : 'выключен'}
+                      </span>
                     </div>
-                    <div className="settings-hint">после кода из почты новый вход попросит этот пароль. если функция выключена, вход завершится сразу после кода. управлять настройкой можно только с доверенного устройства.</div>
+                    <p className="cloud-password-description">
+                      {cloudPasswordEnabled
+                        ? 'защита активна. новое устройство сначала подтверждает почту, затем вводит облачный пароль.'
+                        : 'по умолчанию выключен. задай отдельный пароль, только если хочешь дополнительную защиту.'}
+                    </p>
+                    <div className="cloud-password-flow" aria-label="порядок входа на новом устройстве">
+                      <span className="cloud-flow-step"><b>1</b> код на почту</span>
+                      <i aria-hidden="true">→</i>
+                      <span className={`cloud-flow-step ${cloudPasswordEnabled ? 'active' : 'optional'}`}><b>2</b> облачный пароль</span>
+                    </div>
+                    {cloudPasswordStatusMessage && <div className="cloud-password-status-message">{cloudPasswordStatusMessage}</div>}
+                    {!deviceIsTrusted && (
+                      <div className="cloud-password-trust-note">включить, изменить или отключить облачный пароль можно только с доверенного устройства. это устройство пока не доверенное.</div>
+                    )}
+                    {cloudPasswordEnabled && (
+                      <label className="settings-control cloud-password-field">
+                        <span>текущий облачный пароль</span>
+                        <input type="password" value={cloudPasswordCurrent} onChange={(event) => setCloudPasswordCurrent(event.target.value)} autoComplete="current-password" placeholder="для смены или отключения" maxLength={128} />
+                      </label>
+                    )}
+                    <label className="settings-control cloud-password-field">
+                      <span>{cloudPasswordEnabled ? 'новый облачный пароль' : 'создать облачный пароль'}</span>
+                      <input type="password" value={cloudPassword} onChange={(event) => setCloudPassword(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="не менее 8 символов" />
+                    </label>
+                    <label className="settings-control cloud-password-field">
+                      <span>повторить облачный пароль</span>
+                      <input type="password" value={cloudPasswordConfirm} onChange={(event) => setCloudPasswordConfirm(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="повтори пароль" />
+                    </label>
+                    <div className="cloud-password-actions">
+                      <button type="button" className="save-profile-button" disabled={!deviceIsTrusted || !cloudPasswordStatusLoaded || cloudPasswordBusy || cloudPasswordStatusLoading || !cloudPassword} onClick={() => void saveCloudPassword()}>
+                        {cloudPasswordBusy ? 'сохраняем...' : cloudPasswordEnabled ? 'изменить облачный пароль' : 'включить облачный пароль'}
+                      </button>
+                      {cloudPasswordEnabled && <button type="button" className="chat-action-button delete" disabled={!deviceIsTrusted || !cloudPasswordStatusLoaded || cloudPasswordBusy || cloudPasswordStatusLoading || !cloudPasswordCurrent} onClick={() => void disableCloudPassword()}>отключить</button>}
+                      <button type="button" className="cloud-password-refresh" disabled={cloudPasswordStatusLoading || cloudPasswordBusy} onClick={() => void loadCloudPasswordStatus()}>{cloudPasswordStatusLoading ? 'проверяем...' : 'обновить статус'}</button>
+                    </div>
+                    <div className="settings-hint">если пароль не задан, новые устройства входят только по коду из почты. облачный пароль не требуется при регистрации и не влияет на друзей, которые его не включали.</div>
                   </div>
                   <div className="settings-hint">заблокированные пользователи управляются отдельно в разделе «личная блокировка» ниже.</div>
                 </section>
@@ -3935,6 +4117,7 @@ export function RecorderControls({
   const chunksRef = useRef<Blob[]>([]);
   const startedAtRef = useRef(0);
   const kindRef = useRef<RecorderKind | null>(null);
+  const cancelRequestedRef = useRef(false);
 
   const stopTracks = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -4039,6 +4222,7 @@ export function RecorderControls({
       chunksRef.current = [];
       kindRef.current = kind;
       startedAtRef.current = Date.now();
+      cancelRequestedRef.current = false;
       setElapsed(0);
 
       const candidates = kind === 'voice'
@@ -4068,9 +4252,17 @@ export function RecorderControls({
         });
 
         setRecording(null);
-        setBusy(true);
         stopTracks();
+        if (cancelRequestedRef.current) {
+          cancelRequestedRef.current = false;
+          setElapsed(0);
+          chunksRef.current = [];
+          recorderRef.current = null;
+          kindRef.current = null;
+          return;
+        }
 
+        setBusy(true);
         try {
           await uploadRecording(blob, activeKind, duration);
         } catch (error) {
@@ -4098,13 +4290,29 @@ export function RecorderControls({
     }
   }
 
+  function cancelRecording() {
+    cancelRequestedRef.current = true;
+    if (recorderRef.current?.state === 'recording') {
+      recorderRef.current.stop();
+    } else {
+      setRecording(null);
+      setElapsed(0);
+      chunksRef.current = [];
+      stopTracks();
+      recorderRef.current = null;
+      kindRef.current = null;
+      cancelRequestedRef.current = false;
+    }
+  }
+
   return (
     <div className="recorder-controls">
       {recording ? (
-        <div className="recording-status" aria-live="polite">
-          <span className="recording-dot" />
-          <strong>{formatDuration(elapsed)}</strong>
-          <button type="button" className="record-stop" onClick={stopRecording} aria-label="остановить запись и отправить" title="остановить и отправить" />
+        <div className={`recording-status recording-status-${recording}`} aria-live="polite">
+          <span className="recording-orb"><span className="recording-dot" /></span>
+          <span className="recording-meta"><small>{recording === 'voice' ? 'запись голоса' : 'видеокружок'}</small><strong>{formatDuration(elapsed)}</strong></span>
+          <button type="button" className="record-cancel" onClick={cancelRecording} aria-label="отменить запись" title="отменить" >×</button>
+          <button type="button" className="record-stop" onClick={stopRecording} aria-label="остановить запись и отправить" title="остановить и отправить" ><span>✓</span></button>
         </div>
       ) : (
         <>

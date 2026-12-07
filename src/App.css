@@ -2327,3 +2327,514 @@ textarea:focus-visible {
 .theme-light .cloud-password-heading strong { color: #283148; }
 .theme-light .cloud-password-card .settings-control input { color: #202638; background: #ffffff; border-color: #dfe3ed; }
 .theme-light .profile-gift-item { background: #f1effa; }
+
+
+/* Rhythm refresh: consistent theme and accent tokens across the whole interface. */
+.app-shell {
+  --rhythm-accent-soft: color-mix(in srgb, var(--rhythm-accent, #8995ff) 16%, transparent);
+  --rhythm-accent-border: color-mix(in srgb, var(--rhythm-accent, #8995ff) 42%, transparent);
+  --rhythm-accent-strong: color-mix(in srgb, var(--rhythm-accent, #8995ff) 82%, #171322);
+}
+.accent-violet { --rhythm-accent:#a78bfa; }
+.accent-blue { --rhythm-accent:#55aaff; }
+.accent-green { --rhythm-accent:#55d6a5; }
+.accent-pink { --rhythm-accent:#f18bbd; }
+.accent-orange { --rhythm-accent:#f5a65b; }
+.accent-gray { --rhythm-accent:#aab3c2; }
+
+.app-shell [type="range"] { accent-color: var(--rhythm-accent); }
+.app-shell input:focus, .app-shell textarea:focus, .app-shell select:focus {
+  outline-color: var(--rhythm-accent);
+  border-color: var(--rhythm-accent-border);
+}
+.app-shell .desktop-rail button.active,
+.app-shell .mobile-nav button.active,
+.app-shell .chat-list-item.selected,
+.app-shell .settings-section-icon,
+.app-shell .profile-username,
+.app-shell .settings-section-heading .settings-section-icon {
+  color: var(--rhythm-accent);
+}
+.app-shell .desktop-rail button.active,
+.app-shell .mobile-nav button.active,
+.app-shell .chat-list-item.selected,
+.app-shell .search-action,
+.app-shell .settings-toggle input,
+.app-shell .save-profile-button {
+  border-color: var(--rhythm-accent-border);
+}
+.app-shell .desktop-rail button.active,
+.app-shell .mobile-nav button.active,
+.app-shell .search-action {
+  background: var(--rhythm-accent-soft);
+}
+.app-shell .save-profile-button,
+.app-shell .message-row.mine .message-bubble {
+  background: linear-gradient(135deg, var(--rhythm-accent-strong), var(--rhythm-accent));
+}
+.app-shell .settings-range input,
+.app-shell .settings-toggle input { accent-color: var(--rhythm-accent); }
+
+/* Full palette, not merely a changed slider thumb. */
+.theme-dark {
+  color-scheme: dark;
+  --rhythm-bg:#090b11; --rhythm-panel:#11151e; --rhythm-panel-2:#171c28;
+  --rhythm-text:#f4f5fa; --rhythm-muted:#929bad; --rhythm-border:#ffffff18;
+}
+.theme-midnight {
+  color-scheme: dark;
+  --rhythm-bg:#070914; --rhythm-panel:#0b0e1c; --rhythm-panel-2:#12182a;
+  --rhythm-text:#edf0ff; --rhythm-muted:#929bb8; --rhythm-border:#8995ff2b;
+}
+.theme-light {
+  color-scheme: light;
+  --rhythm-bg:#edf0f7; --rhythm-panel:#fbfcff; --rhythm-panel-2:#e5e9f2;
+  --rhythm-text:#202638; --rhythm-muted:#687187; --rhythm-border:#d9deea;
+}
+.theme-dark .workspace, .theme-midnight .workspace, .theme-light .workspace {
+  color:var(--rhythm-text);
+  background:var(--rhythm-bg);
+  border-color:var(--rhythm-border);
+}
+.theme-dark .sidebar, .theme-midnight .sidebar, .theme-light .sidebar {
+  color:var(--rhythm-text);
+  background:var(--rhythm-panel);
+  border-color:var(--rhythm-border);
+}
+.theme-dark .main-panel, .theme-midnight .main-panel, .theme-light .main-panel,
+.theme-dark .messages-area, .theme-midnight .messages-area, .theme-light .messages-area {
+  color:var(--rhythm-text);
+  background:var(--rhythm-bg);
+}
+.theme-dark .chat-header, .theme-midnight .chat-header, .theme-light .chat-header,
+.theme-dark .profile-card, .theme-midnight .profile-card, .theme-light .profile-card,
+.theme-dark .settings-section, .theme-midnight .settings-section, .theme-light .settings-section {
+  color:var(--rhythm-text);
+  background:var(--rhythm-panel);
+  border-color:var(--rhythm-border);
+}
+.theme-dark .search-box, .theme-midnight .search-box, .theme-light .search-box,
+.theme-dark .settings-control select, .theme-midnight .settings-control select,
+.theme-dark .settings-control input, .theme-midnight .settings-control input,
+.theme-dark .settings-control textarea, .theme-midnight .settings-control textarea {
+  background:var(--rhythm-panel-2);
+  border-color:var(--rhythm-border);
+}
+.theme-light .search-box, .theme-light .settings-control select,
+.theme-light .settings-control input, .theme-light .settings-control textarea {
+  background:#fff; border-color:var(--rhythm-border); color:var(--rhythm-text);
+}
+.theme-light .sidebar-title p, .theme-light .settings-hint,
+.theme-light .settings-section-heading small, .theme-light .profile-note {
+  color:var(--rhythm-muted);
+}
+.theme-light .message-row.mine .message-bubble {
+  color:#fff;
+}
+.theme-dark .cloud-password-card, .theme-midnight .cloud-password-card,
+.theme-light .cloud-password-card {
+  border-color:var(--rhythm-border);
+}
+
+/* ============================================================
+   RHYTHM BETA — cohesive appearance, privacy and recording pass
+   Comfortaa remains the only application typeface.
+   ============================================================ */
+
+.app-shell {
+  --rhythm-accent: #a855f7;
+  --rhythm-accent-soft: color-mix(in srgb, var(--rhythm-accent) 18%, transparent);
+  --rhythm-accent-border: color-mix(in srgb, var(--rhythm-accent) 48%, transparent);
+  --rhythm-accent-strong: color-mix(in srgb, var(--rhythm-accent) 74%, white);
+  --rhythm-bg: #0b0912;
+  --rhythm-panel: #15101e;
+  --rhythm-panel-2: #1c1528;
+  --rhythm-panel-raised: #21182f;
+  --rhythm-text: #f5effb;
+  --rhythm-muted: #a398b1;
+  --rhythm-border: #ffffff18;
+  --rhythm-shadow: 0 22px 70px #0006;
+  min-height: 100vh;
+  color: var(--rhythm-text);
+  background:
+    radial-gradient(68rem 44rem at 4% -10%, color-mix(in srgb, var(--rhythm-accent) 25%, transparent), transparent 66%),
+    radial-gradient(54rem 36rem at 100% 105%, color-mix(in srgb, var(--rhythm-accent) 15%, transparent), transparent 68%),
+    var(--rhythm-bg);
+  transition: background .45s ease, color .3s ease;
+}
+
+.app-shell.accent-violet { --rhythm-accent: #a855f7; }
+.app-shell.accent-blue { --rhythm-accent: #3989ef; }
+.app-shell.accent-green { --rhythm-accent: #20a77a; }
+.app-shell.accent-pink { --rhythm-accent: #db579d; }
+.app-shell.accent-orange { --rhythm-accent: #d88438; }
+.app-shell.accent-gray { --rhythm-accent: #8794a8; }
+
+/* The selected accent tints the real application background and its surfaces. */
+.app-shell.theme-dark {
+  color-scheme: dark;
+  --rhythm-bg: color-mix(in srgb, var(--rhythm-accent) 27%, #080a12);
+  --rhythm-panel: color-mix(in srgb, var(--rhythm-accent) 19%, #11131d);
+  --rhythm-panel-2: color-mix(in srgb, var(--rhythm-accent) 23%, #191b27);
+  --rhythm-panel-raised: color-mix(in srgb, var(--rhythm-accent) 27%, #20202e);
+  --rhythm-text: #f6f3fb;
+  --rhythm-muted: #aaa0b6;
+  --rhythm-border: color-mix(in srgb, var(--rhythm-accent) 23%, #ffffff18);
+}
+.app-shell.theme-midnight {
+  color-scheme: dark;
+  --rhythm-bg: color-mix(in srgb, var(--rhythm-accent) 30%, #060713);
+  --rhythm-panel: color-mix(in srgb, var(--rhythm-accent) 21%, #090d1a);
+  --rhythm-panel-2: color-mix(in srgb, var(--rhythm-accent) 25%, #111729);
+  --rhythm-panel-raised: color-mix(in srgb, var(--rhythm-accent) 29%, #171e32);
+  --rhythm-text: #f0f1ff;
+  --rhythm-muted: #9ba5c2;
+  --rhythm-border: color-mix(in srgb, var(--rhythm-accent) 28%, #8995ff2b);
+}
+.app-shell.theme-light {
+  color-scheme: light;
+  --rhythm-bg: color-mix(in srgb, var(--rhythm-accent) 20%, #eef1f7);
+  --rhythm-panel: color-mix(in srgb, var(--rhythm-accent) 12%, #ffffff);
+  --rhythm-panel-2: color-mix(in srgb, var(--rhythm-accent) 16%, #e7eaf2);
+  --rhythm-panel-raised: color-mix(in srgb, var(--rhythm-accent) 19%, #ffffff);
+  --rhythm-text: #252538;
+  --rhythm-muted: #687187;
+  --rhythm-border: color-mix(in srgb, var(--rhythm-accent) 22%, #d9deea);
+}
+
+.app-shell .workspace {
+  color: var(--rhythm-text);
+  background: var(--rhythm-bg);
+  border-color: var(--rhythm-border);
+  box-shadow: var(--rhythm-shadow);
+  transition: background .4s ease, border-color .4s ease;
+}
+.app-shell .desktop-rail,
+.app-shell .sidebar {
+  color: var(--rhythm-text);
+  background: var(--rhythm-panel);
+  border-color: var(--rhythm-border);
+  transition: background .4s ease, border-color .4s ease;
+}
+.app-shell .sidebar-header,
+.app-shell .sidebar-title,
+.app-shell .chat-header {
+  color: var(--rhythm-text);
+  background: color-mix(in srgb, var(--rhythm-panel) 91%, var(--rhythm-accent));
+  border-color: var(--rhythm-border);
+}
+.app-shell .main-panel,
+.app-shell .messages-area,
+.app-shell .profile-view,
+.app-shell .welcome-view,
+.app-shell .community-page {
+  color: var(--rhythm-text);
+  background: var(--rhythm-bg);
+  transition: background .4s ease, color .3s ease;
+}
+.app-shell .profile-card,
+.app-shell .settings-section,
+.app-shell .community-list-panel,
+.app-shell .community-content-panel,
+.app-shell .call-dialog,
+.app-shell .story-modal,
+.app-shell .story-viewer {
+  color: var(--rhythm-text);
+  background: var(--rhythm-panel);
+  border-color: var(--rhythm-border);
+  transition: background .4s ease, border-color .4s ease;
+}
+.app-shell .search-box,
+.app-shell .composer,
+.app-shell .settings-control select,
+.app-shell .settings-control input,
+.app-shell .settings-control textarea,
+.app-shell .profile-editor input,
+.app-shell .profile-editor textarea,
+.app-shell .username-input,
+.app-shell .admin-user-search input {
+  color: var(--rhythm-text);
+  background: var(--rhythm-panel-2);
+  border-color: var(--rhythm-border);
+}
+.app-shell .search-box input,
+.app-shell .composer textarea {
+  color: var(--rhythm-text);
+  background: transparent;
+}
+.app-shell .composer {
+  border-color: var(--rhythm-accent-border);
+  box-shadow: 0 12px 34px #0003, 0 0 24px color-mix(in srgb, var(--rhythm-accent) 10%, transparent);
+}
+.app-shell .message-row.theirs .message-bubble,
+.app-shell .community-message:not(.mine) {
+  color: var(--rhythm-text);
+  background: var(--rhythm-panel-2);
+  border-color: var(--rhythm-border);
+}
+.app-shell .message-row.theirs .message-bubble p,
+.app-shell .community-message:not(.mine) p,
+.app-shell .first-message h2,
+.app-shell .chat-header-info strong,
+.app-shell .sidebar-title h2,
+.app-shell .settings-section-heading strong,
+.app-shell .profile-name {
+  color: var(--rhythm-text);
+}
+.app-shell .chat-list-text strong,
+.app-shell .person-text strong,
+.app-shell .account-text strong,
+.app-shell .settings-control,
+.app-shell .settings-toggle strong,
+.app-shell .profile-editor label {
+  color: var(--rhythm-text);
+}
+.app-shell .chat-list-text small,
+.app-shell .person-text small,
+.app-shell .account-text small,
+.app-shell .sidebar-title p,
+.app-shell .chat-header-info span,
+.app-shell .settings-hint,
+.app-shell .settings-section-heading small,
+.app-shell .settings-toggle small {
+  color: var(--rhythm-muted);
+}
+.app-shell .chat-list-item:hover,
+.app-shell .search-result:hover,
+.app-shell .add-chat-menu button:hover {
+  background: color-mix(in srgb, var(--rhythm-accent) 10%, transparent);
+}
+.app-shell .chat-list-item.selected,
+.app-shell .desktop-rail button.active,
+.app-shell .liquid-nav button.active {
+  color: var(--rhythm-text);
+  background: color-mix(in srgb, var(--rhythm-accent) 22%, transparent);
+  border-color: var(--rhythm-accent-border);
+}
+.app-shell .message-row.mine .message-bubble,
+.app-shell .community-message.mine,
+.app-shell .send-button,
+.app-shell .save-profile-button,
+.app-shell .primary-button,
+.app-shell .story-publish {
+  color: #fff;
+  background: linear-gradient(135deg, var(--rhythm-accent-strong), var(--rhythm-accent));
+  border-color: var(--rhythm-accent-border);
+}
+.app-shell .brand span,
+.app-shell .profile-username,
+.app-shell .settings-range b,
+.app-shell .settings-section-icon,
+.app-shell .settings-page-kicker {
+  color: var(--rhythm-accent-strong);
+}
+.app-shell .settings-section-icon,
+.app-shell .composer-tool-button,
+.app-shell .gift-trigger,
+.app-shell .search-action,
+.app-shell .desktop-rail-mark {
+  color: var(--rhythm-accent-strong);
+  background: var(--rhythm-accent-soft);
+  border-color: var(--rhythm-accent-border);
+}
+.app-shell .liquid-nav {
+  color: var(--rhythm-text);
+  background: color-mix(in srgb, var(--rhythm-panel) 85%, transparent);
+  border-color: var(--rhythm-accent-border);
+  box-shadow: 0 14px 50px #0008, inset 0 1px 0 #ffffff20;
+  backdrop-filter: blur(25px) saturate(165%);
+  -webkit-backdrop-filter: blur(25px) saturate(165%);
+}
+.app-shell .liquid-nav button { color: var(--rhythm-muted); }
+.app-shell .liquid-nav button.active { color: var(--rhythm-text); }
+.app-shell .settings-toggle input,
+.app-shell .settings-range input,
+.app-shell [type="range"] { accent-color: var(--rhythm-accent); }
+.app-shell input:focus,
+.app-shell textarea:focus,
+.app-shell select:focus { outline-color: var(--rhythm-accent); border-color: var(--rhythm-accent-strong); }
+.app-shell .profile-divider,
+.app-shell .settings-section-heading { border-color: var(--rhythm-border); }
+.app-shell .cloud-password-card,
+.app-shell .admin-target-card,
+.app-shell .device-row,
+.app-shell .profile-gift-item,
+.app-shell .appearance-live-preview {
+  border-color: var(--rhythm-accent-border);
+  background: color-mix(in srgb, var(--rhythm-panel-raised) 82%, var(--rhythm-accent) 18%);
+}
+.app-shell .chat-call-actions .call-launcher button {
+  color: var(--rhythm-accent-strong);
+  background: var(--rhythm-accent-soft);
+  border-color: var(--rhythm-accent-border);
+}
+
+.app-shell.theme-light .message-row.theirs .message-bubble p,
+.app-shell.theme-light .community-message:not(.mine) p,
+.app-shell.theme-light .chat-list-text strong,
+.app-shell.theme-light .person-text strong,
+.app-shell.theme-light .account-text strong,
+.app-shell.theme-light .chat-header-info strong,
+.app-shell.theme-light .sidebar-title h2,
+.app-shell.theme-light .settings-section-heading strong,
+.app-shell.theme-light .profile-name,
+.app-shell.theme-light .settings-control,
+.app-shell.theme-light .settings-toggle strong,
+.app-shell.theme-light .profile-editor label {
+  color: var(--rhythm-text);
+}
+.app-shell.theme-light .message-row.theirs .message-bubble,
+.app-shell.theme-light .community-message:not(.mine) {
+  color: var(--rhythm-text);
+}
+.app-shell.theme-light .settings-control input,
+.app-shell.theme-light .settings-control textarea,
+.app-shell.theme-light .settings-control select,
+.app-shell.theme-light .profile-editor input,
+.app-shell.theme-light .profile-editor textarea,
+.app-shell.theme-light .username-input,
+.app-shell.theme-light .admin-user-search input {
+  color: var(--rhythm-text);
+  background: var(--rhythm-panel-2);
+  border-color: var(--rhythm-border);
+}
+
+/* Visual, clickable theme and accent selectors. */
+.appearance-picker-block { width: 100%; display: flex; flex-direction: column; gap: 11px; }
+.appearance-picker-heading { display: flex; flex-direction: column; gap: 5px; }
+.appearance-picker-heading strong { color: var(--rhythm-text); font-size: 11px; font-weight: 800; }
+.appearance-picker-heading small { color: var(--rhythm-muted); font-size: 9px; line-height: 1.5; }
+.theme-choice-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.theme-choice {
+  min-width: 0; padding: 8px; display: flex; flex-direction: column; gap: 8px;
+  border: 1px solid var(--rhythm-border); border-radius: 13px; color: var(--rhythm-text);
+  background: var(--rhythm-panel-2); text-align: left; cursor: pointer;
+  transition: transform .2s ease, border-color .2s ease, background .2s ease, box-shadow .2s ease;
+}
+.theme-choice:hover { transform: translateY(-2px); border-color: var(--rhythm-accent-border); }
+.theme-choice.selected { border-color: var(--rhythm-accent-strong); background: var(--rhythm-accent-soft); box-shadow: 0 0 0 2px var(--rhythm-accent-soft); }
+.theme-choice-preview { height: 58px; padding: 6px; display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: 5px; overflow: hidden; border: 1px solid #ffffff1a; border-radius: 8px; }
+.theme-choice-preview-dark { background: #11131d; }
+.theme-choice-preview-midnight { background: #070a17; }
+.theme-choice-preview-light { background: #edf0f7; border-color: #cfd5e3; }
+.theme-preview-rail { border-radius: 4px; background: #77718f55; }
+.theme-preview-panel { min-width: 0; padding: 5px 4px; display: flex; flex-direction: column; gap: 5px; border-radius: 4px; background: #ffffff12; }
+.theme-choice-preview-light .theme-preview-panel { background: #ffffff; }
+.theme-preview-panel i { width: 72%; height: 4px; border-radius: 5px; background: #a78bfa; }
+.theme-preview-panel i:nth-child(2) { width: 48%; background: #ffffff45; }
+.theme-choice-preview-light .theme-preview-panel i:nth-child(2) { background: #aab2c4; }
+.theme-preview-panel b { width: 56%; height: 12px; margin-top: auto; align-self: flex-end; border-radius: 5px 5px 2px 5px; background: #a78bfa; }
+.theme-choice-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.theme-choice-copy strong { color: var(--rhythm-text); font-size: 9px; }
+.theme-choice-copy small { color: var(--rhythm-muted); font-size: 8px; line-height: 1.3; }
+.theme-choice-check { min-height: 13px; color: var(--rhythm-accent-strong); font-size: 10px; font-weight: 900; text-align: right; }
+.accent-choice-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.accent-choice {
+  min-width: 0; min-height: 41px; padding: 8px 9px; display: flex; align-items: center; gap: 7px;
+  border: 1px solid var(--rhythm-border); border-radius: 10px; color: var(--rhythm-text);
+  background: var(--rhythm-panel-2); font-size: 9px; text-align: left; cursor: pointer;
+  transition: transform .18s ease, border-color .18s ease, background .18s ease;
+}
+.accent-choice:hover { transform: translateY(-1px); border-color: var(--accent-choice-color); }
+.accent-choice.selected { border-color: var(--accent-choice-color); background: color-mix(in srgb, var(--accent-choice-color) 17%, var(--rhythm-panel-2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-choice-color) 35%, transparent); }
+.accent-choice-dot { width: 13px; height: 13px; flex: 0 0 13px; border-radius: 50%; background: var(--accent-choice-color); box-shadow: 0 0 13px color-mix(in srgb, var(--accent-choice-color) 55%, transparent); }
+.accent-choice > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.accent-choice-check { margin-left: auto; color: var(--accent-choice-color); font-weight: 900; }
+.appearance-live-preview { padding: 12px; border: 1px solid var(--rhythm-accent-border); border-radius: 13px; }
+.appearance-live-preview-heading { margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.appearance-live-preview-heading span { color: var(--rhythm-text); font-size: 9px; font-weight: 800; }
+.appearance-live-preview-heading small { color: var(--rhythm-muted); font-size: 8px; }
+.appearance-live-preview-row { display: flex; align-items: center; gap: 9px; }
+.appearance-live-avatar { width: 34px; height: 34px; flex: 0 0 34px; display: grid; place-items: center; border-radius: 50%; color: #fff; background: linear-gradient(135deg, var(--rhythm-accent-strong), var(--rhythm-accent)); font-size: 13px; font-weight: 900; }
+.appearance-live-message { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.appearance-live-message strong { color: var(--rhythm-text); font-size: 9px; }
+.appearance-live-message small { color: var(--rhythm-muted); font-size: 8px; line-height: 1.4; }
+.appearance-live-pill { padding: 6px 8px; border: 1px solid var(--rhythm-accent-border); border-radius: 9px; color: var(--rhythm-accent-strong); background: var(--rhythm-accent-soft); font-size: 8px; }
+.settings-sync-state { display: inline-flex; align-self: center; margin-top: 9px; padding: 6px 9px; border: 1px solid var(--rhythm-accent-border); border-radius: 9px; color: var(--rhythm-accent-strong); background: var(--rhythm-accent-soft); font-size: 8px; }
+
+/* Optional cloud password lives visibly inside Privacy. */
+.cloud-password-card { width: 100%; padding: 15px; display: flex; flex-direction: column; gap: 12px; border: 1px solid var(--rhythm-accent-border); border-radius: 16px; background: color-mix(in srgb, var(--rhythm-panel-raised) 82%, var(--rhythm-accent) 18%); }
+.cloud-password-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.cloud-password-title-wrap { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.cloud-password-title-wrap > span:last-child { display: flex; flex-direction: column; gap: 5px; }
+.cloud-password-icon { width: 37px; height: 37px; flex: 0 0 37px; display: grid; place-items: center; border: 1px solid var(--rhythm-accent-border); border-radius: 12px; color: var(--rhythm-accent-strong); background: var(--rhythm-accent-soft); font-size: 19px; }
+.cloud-password-heading strong { color: var(--rhythm-text); font-size: 11px; }
+.cloud-password-heading small { color: var(--rhythm-muted); font-size: 8px; line-height: 1.5; }
+.cloud-password-state { flex: 0 0 auto; padding: 6px 8px; border: 1px solid #d9a64e44; border-radius: 9px; color: #e9c98c; background: #d9a64e12; font-size: 8px; font-weight: 800; }
+.cloud-password-state.on { color: #7fdbab; border-color: #45c88455; background: #45c88412; }
+.cloud-password-description { margin: 0; color: var(--rhythm-muted); font-size: 9px; line-height: 1.65; }
+.cloud-password-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 9px; border: 1px solid var(--rhythm-border); border-radius: 11px; background: color-mix(in srgb, var(--rhythm-panel) 88%, transparent); }
+.cloud-flow-step { display: inline-flex; align-items: center; gap: 6px; color: var(--rhythm-text); font-size: 8px; }
+.cloud-flow-step b { width: 18px; height: 18px; display: inline-grid; place-items: center; border-radius: 50%; color: #fff; background: var(--rhythm-accent); font-size: 8px; }
+.cloud-flow-step.optional { opacity: .58; }
+.cloud-flow-step.active { color: var(--rhythm-accent-strong); }
+.cloud-password-flow > i { color: var(--rhythm-muted); font-size: 10px; font-style: normal; }
+.cloud-password-status-message { padding: 9px 10px; border-left: 3px solid var(--rhythm-accent); border-radius: 0 8px 8px 0; color: var(--rhythm-text); background: var(--rhythm-accent-soft); font-size: 8px; line-height: 1.55; }
+.cloud-password-trust-note { padding: 9px 10px; border: 1px solid #d9a64e44; border-radius: 9px; color: #e8c98f; background: #d9a64e0d; font-size: 8px; line-height: 1.6; }
+.cloud-password-field { gap: 7px; }
+.cloud-password-field > span { color: var(--rhythm-text); font-size: 9px; }
+.cloud-password-field input { min-height: 41px; padding: 0 11px; border: 1px solid var(--rhythm-border); border-radius: 10px; color: var(--rhythm-text); background: var(--rhythm-panel-2); font-size: 10px; }
+.cloud-password-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cloud-password-actions .save-profile-button { min-height: 39px; flex: 1 1 170px; }
+.cloud-password-refresh { min-height: 36px; padding: 8px 10px; border: 1px solid var(--rhythm-border); border-radius: 10px; color: var(--rhythm-muted); background: transparent; font-size: 8px; cursor: pointer; }
+.cloud-password-refresh:hover:not(:disabled) { color: var(--rhythm-accent-strong); border-color: var(--rhythm-accent-border); }
+.cloud-password-actions button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Voice recording becomes a compact circular recorder with cancel and send actions. */
+.composer .recorder-controls { min-width: 0; width: auto; margin: 0; display: flex; align-items: center; flex: 0 0 auto; gap: 6px; }
+.composer .recording-status {
+  min-width: 184px; min-height: 48px; padding: 4px 6px; display: flex; align-items: center; gap: 8px;
+  border: 1px solid #f06b8455; border-radius: 25px; color: #ffe8ed; background: #a82f4b1d;
+}
+.recording-orb { width: 38px; height: 38px; flex: 0 0 38px; display: grid; place-items: center; border: 1px solid #ff799066; border-radius: 50%; background: radial-gradient(circle, #ff6b832e 0 42%, #ff6b8313 43% 100%); box-shadow: 0 0 0 4px #ff6b8310, 0 0 18px #ff6b8325; }
+.recording-orb .recording-dot { width: 11px; height: 11px; border-radius: 50%; background: #ff5b79; box-shadow: 0 0 12px #ff5b79; }
+.recording-meta { min-width: 48px; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.recording-meta small { color: #f3aab8; font-size: 7px; }
+.recording-meta strong { color: #fff0f3; font-size: 10px; font-variant-numeric: tabular-nums; }
+.composer .recording-status .record-cancel,
+.composer .recording-status .record-stop { width: 29px; height: 29px; flex: 0 0 29px; padding: 0; display: grid; place-items: center; border-radius: 50%; cursor: pointer; }
+.composer .recording-status .record-cancel { border: 1px solid #ffffff25; color: #ffe1e7; background: #ffffff10; font-size: 17px; }
+.composer .recording-status .record-stop { border: 0; color: #fff; background: #d94e6c; font-size: 13px; }
+.composer .recording-status .record-stop::after { content: none; }
+.composer .recording-status .record-stop span { display: block; line-height: 1; }
+.composer .recording-status .record-stop:hover,
+.composer .recording-status .record-cancel:hover { filter: brightness(1.15); transform: scale(1.05); }
+.recorder-error { max-width: 180px; color: #ff9eae; font-size: 8px; line-height: 1.4; }
+
+@media (max-width: 760px) {
+  .app-shell { background: var(--rhythm-bg); }
+  .app-shell .workspace { background: var(--rhythm-bg); }
+  .app-shell .sidebar { background: var(--rhythm-panel); }
+  .app-shell .sidebar-header { background: color-mix(in srgb, var(--rhythm-panel) 88%, var(--rhythm-accent)); }
+  .app-shell .profile-card { width: 100%; max-width: 100%; }
+  .app-shell .settings-section { padding: 13px; }
+  .app-shell .theme-choice-grid { gap: 6px; }
+  .app-shell .theme-choice { padding: 6px; }
+  .app-shell .theme-choice-preview { height: 48px; }
+  .app-shell .theme-choice-copy strong { font-size: 8px; }
+  .app-shell .theme-choice-copy small { font-size: 7px; }
+  .app-shell .accent-choice-grid { gap: 6px; }
+  .app-shell .accent-choice { min-height: 38px; padding: 7px; font-size: 8px; }
+  .app-shell .appearance-live-preview { padding: 10px; }
+  .app-shell .cloud-password-card { padding: 12px; }
+  .app-shell .composer { flex-wrap: wrap; gap: 5px; }
+  .app-shell .composer textarea { min-width: 72px; flex: 1 1 95px; }
+  .app-shell .composer .recording-status { min-width: 157px; min-height: 42px; gap: 5px; }
+  .app-shell .recording-orb { width: 32px; height: 32px; flex-basis: 32px; }
+  .app-shell .composer .recording-status .record-cancel,
+  .app-shell .composer .recording-status .record-stop { width: 26px; height: 26px; flex-basis: 26px; }
+}
+
+@media (max-width: 390px) {
+  .app-shell .theme-choice-grid { grid-template-columns: 1fr; }
+  .app-shell .theme-choice { display: grid; grid-template-columns: 88px minmax(0,1fr) 16px; align-items: center; }
+  .app-shell .theme-choice-preview { height: 43px; }
+  .app-shell .theme-choice-check { align-self: center; }
+  .app-shell .cloud-password-heading { align-items: flex-start; }
+  .app-shell .appearance-live-preview-heading { align-items: flex-start; flex-direction: column; }
+}
+
+/* Keep the single-screen mobile shell constrained to the viewport. */
+@media (max-width: 760px) {
+  .app-shell { height: 100dvh; min-height: 0; overflow: hidden; }
+}
