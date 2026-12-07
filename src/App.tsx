@@ -78,6 +78,9 @@ type ChatWallpaper = {
 };
 
  type AdminTarget = Profile & { role: string; is_banned: boolean; ban_reason?: string | null };
+type GiftCatalogItem = { id: string; name: string; icon: string; price: number };
+type ReceivedGift = { gift_id: string; gift_name: string; gift_icon: string; gift_price: number; message: string; sender_username: string; created_at: string };
+type ChatFilter = 'all' | 'personal' | 'groups' | 'channels';
 
 type DeviceInfo = {
   device_id: string;
@@ -103,7 +106,7 @@ type StoryEntry = {
   mediaUrl: string | null;
 };
 
-type Page = 'chats' | 'search' | 'profile' | 'community';
+type Page = 'chats' | 'search' | 'profile' | 'settings' | 'community';
 type AuthMode = 'login' | 'register';
 type CommunityTarget = {
   section: 'groups' | 'channels';
@@ -275,6 +278,8 @@ export default function App() {
   const [deviceChallengeRequired, setDeviceChallengeRequired] = useState(false);
   const [deviceBanned, setDeviceBanned] = useState(false);
   const [deviceCode, setDeviceCode] = useState('');
+  const [deviceCloudPasswordRequired, setDeviceCloudPasswordRequired] = useState(false);
+  const [deviceCloudPassword, setDeviceCloudPassword] = useState('');
   const [deviceMessage, setDeviceMessage] = useState('');
   const [deviceIsTrusted, setDeviceIsTrusted] = useState(false);
   const [deviceTrustedAt, setDeviceTrustedAt] = useState<string | null>(null);
@@ -291,6 +296,12 @@ export default function App() {
   const [profileMessage, setProfileMessage] = useState('');
   const [userSettings, setUserSettings] = useState<UserSettings>(DEFAULT_USER_SETTINGS);
   const [settingsBusy, setSettingsBusy] = useState(false);
+  const settingsQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const [cloudPasswordEnabled, setCloudPasswordEnabled] = useState(false);
+  const [cloudPassword, setCloudPassword] = useState('');
+  const [cloudPasswordConfirm, setCloudPasswordConfirm] = useState('');
+  const [cloudPasswordCurrent, setCloudPasswordCurrent] = useState('');
+  const [cloudPasswordBusy, setCloudPasswordBusy] = useState(false);
 
   // Avatar editor
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
@@ -324,6 +335,15 @@ export default function App() {
   const [adminTarget, setAdminTarget] = useState<AdminTarget | null>(null);
   const [adminTargetRole, setAdminTargetRole] = useState('user');
   const [adminBusy, setAdminBusy] = useState(false);
+  const [adminStarGrant, setAdminStarGrant] = useState('1000');
+  const [starBalance, setStarBalance] = useState(0);
+  const [giftCatalog, setGiftCatalog] = useState<GiftCatalogItem[]>([]);
+  const [receivedGifts, setReceivedGifts] = useState<ReceivedGift[]>([]);
+  const [giftPickerOpen, setGiftPickerOpen] = useState(false);
+  const [giftMessage, setGiftMessage] = useState('');
+  const [giftBusy, setGiftBusy] = useState(false);
+  const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
 
   // Search
   const [searchTerm, setSearchTerm] = useState('');
@@ -448,6 +468,8 @@ export default function App() {
       setDeviceChallengeRequired(false);
       setDeviceBanned(false);
       setDeviceCode('');
+      setDeviceCloudPasswordRequired(false);
+      setDeviceCloudPassword('');
       setDeviceMessage('');
       setDeviceIsTrusted(false);
       setDeviceTrustedAt(null);
@@ -580,35 +602,149 @@ export default function App() {
     }
     if (!deviceReady) return;
     let active = true;
-    void supabase.from('user_roles').select('role').eq('user_id', session.user.id).maybeSingle()
+    void supabase.rpc('get_my_platform_role')
       .then(({ data, error }) => {
         if (!active) return;
         if (error) {
-          // A missing migration must not accidentally grant administrative access.
           setMyRole('user');
           return;
         }
-        setMyRole(data?.role ?? 'user');
+        setMyRole(typeof data === 'string' ? data : 'user');
       });
     return () => { active = false; };
   }, [session, deviceReady]);
 
   async function saveUserSetting<K extends keyof UserSettings>(key: K, value: UserSettings[K]) {
     if (!session) return;
-    const previous = userSettings[key];
     setUserSettings((current) => ({ ...current, [key]: value }));
     if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean(value));
     setSettingsBusy(true);
-    const { error } = await supabase
-      .from('user_settings')
-      .update({ [key]: value, updated_at: new Date().toISOString() } as never)
-      .eq('user_id', session.user.id);
-    setSettingsBusy(false);
+    const write = settingsQueueRef.current.catch(() => undefined).then(async () => {
+      const { error } = await supabase
+        .from('user_settings')
+        .update({ [key]: value, updated_at: new Date().toISOString() } as never)
+        .eq('user_id', session.user.id);
+      if (error) {
+        // Read the persisted value instead of reverting to a stale slider value.
+        const { data } = await supabase.from('user_settings').select(String(key)).eq('user_id', session.user.id).maybeSingle();
+        if (data && key in data) {
+          setUserSettings((current) => ({ ...current, [key]: (data as Record<string, unknown>)[key] }));
+          if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean((data as Record<string, unknown>)[key]));
+        }
+        setNotice(`не удалось сохранить настройку: ${error.message}`);
+      }
+    });
+    settingsQueueRef.current = write;
+    try { await write; } finally { setSettingsBusy(false); }
+  }
+
+  async function loadGiftData() {
+    if (!session || !deviceReady) return;
+    const [{ data: balance, error: balanceError }, { data: catalog, error: catalogError }, { data: gifts, error: giftsError }] = await Promise.all([
+      supabase.rpc('get_my_star_balance'),
+      supabase.from('gift_catalog').select('id, name, icon, price').eq('active', true).order('sort_order'),
+      supabase.rpc('list_my_gifts'),
+    ]);
+    if (balanceError) setNotice(`не удалось загрузить звёзды: ${balanceError.message}`);
+    else setStarBalance(Number(balance ?? 0));
+    if (catalogError) setNotice(`не удалось загрузить подарки: ${catalogError.message}`);
+    else setGiftCatalog((catalog ?? []) as GiftCatalogItem[]);
+    if (giftsError) setNotice(`не удалось загрузить подарки профиля: ${giftsError.message}`);
+    else setReceivedGifts((gifts ?? []) as ReceivedGift[]);
+  }
+
+  async function sendRhythmGift(giftId: string) {
+    if (!session || !selectedChat || giftBusy) return;
+    setGiftBusy(true);
+    const { error } = await supabase.rpc('send_rhythm_gift', {
+      p_recipient_id: selectedChat.partner.id,
+      p_gift_id: giftId,
+      p_message: giftMessage.trim(),
+    });
+    setGiftBusy(false);
     if (error) {
-      setUserSettings((current) => ({ ...current, [key]: previous }));
-      if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean(previous));
-      setNotice(`не удалось сохранить настройку: ${error.message}`);
+      setNotice(error.message.includes('not_enough_stars') ? 'не хватает звёзд для этого подарка' : `не удалось отправить подарок: ${error.message}`);
+      return;
     }
+    setGiftPickerOpen(false);
+    setGiftMessage('');
+    await loadGiftData();
+    setNotice(`подарок отправлен пользователю @${selectedChat.partner.username}`);
+  }
+
+  async function grantStarsToTarget() {
+    if (!adminTarget || myRole !== 'owner' || !deviceIsTrusted || adminBusy) return;
+    const amount = Number(adminStarGrant);
+    if (!Number.isInteger(amount) || amount < 1 || amount > 1000000) {
+      setNotice('введи число звёзд от 1 до 1 000 000');
+      return;
+    }
+    setAdminBusy(true);
+    const { error } = await supabase.rpc('admin_grant_stars', { p_target_user: adminTarget.id, p_amount: amount });
+    setAdminBusy(false);
+    if (error) setNotice(`не удалось начислить звёзды: ${error.message}`);
+    else setNotice(`начислено ${amount} звёзд пользователю @${adminTarget.username}`);
+  }
+
+  async function loadCloudPasswordStatus() {
+    if (!session || !deviceReady) return;
+    const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+      body: { action: 'cloud_password_status', device_key: getPersistentDeviceKey(deviceKeyRef) },
+    });
+    if (error) {
+      setNotice(`не удалось проверить облачный пароль: ${makeError(error, 'ошибка сервера')}`);
+      return;
+    }
+    setCloudPasswordEnabled(Boolean(data?.enabled));
+  }
+
+  async function saveCloudPassword() {
+    if (!cloudPassword || cloudPassword.length < 8 || cloudPassword.length > 128) {
+      setNotice('облачный пароль должен содержать от 8 до 128 символов');
+      return;
+    }
+    if (cloudPassword !== cloudPasswordConfirm) {
+      setNotice('пароли не совпадают');
+      return;
+    }
+    setCloudPasswordBusy(true);
+    const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+      body: {
+        action: 'set_cloud_password',
+        device_key: getPersistentDeviceKey(deviceKeyRef),
+        password: cloudPassword,
+        current_password: cloudPasswordCurrent,
+      },
+    });
+    setCloudPasswordBusy(false);
+    if (error || !data?.enabled) {
+      setNotice(data?.error === 'current_cloud_password_invalid' ? 'текущий облачный пароль указан неверно' : makeError(error ?? data?.error, 'не удалось сохранить облачный пароль'));
+      return;
+    }
+    setCloudPasswordEnabled(true);
+    setCloudPassword('');
+    setCloudPasswordConfirm('');
+    setCloudPasswordCurrent('');
+    setNotice('облачный пароль включён. на новых устройствах он будет запрашиваться после кода из почты.');
+  }
+
+  async function disableCloudPassword() {
+    if (!cloudPasswordCurrent) {
+      setNotice('введи текущий облачный пароль для отключения');
+      return;
+    }
+    setCloudPasswordBusy(true);
+    const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+      body: { action: 'disable_cloud_password', device_key: getPersistentDeviceKey(deviceKeyRef), current_password: cloudPasswordCurrent },
+    });
+    setCloudPasswordBusy(false);
+    if (error || data?.enabled !== false) {
+      setNotice(data?.error === 'current_cloud_password_invalid' ? 'текущий облачный пароль указан неверно' : makeError(error ?? data?.error, 'не удалось отключить облачный пароль'));
+      return;
+    }
+    setCloudPasswordEnabled(false);
+    setCloudPasswordCurrent('');
+    setNotice('облачный пароль отключён');
   }
 
   async function verifyNewDevice(event: FormEvent<HTMLFormElement>) {
@@ -628,12 +764,19 @@ export default function App() {
         setDeviceMessage(`аккаунт заблокирован на платформе. причина: ${data.reason || 'не указана'}${until}`);
         return;
       }
+      if (data?.cloud_password_required) {
+        setDeviceCloudPasswordRequired(true);
+        setDeviceMessage('код подтверждён. теперь введи облачный пароль.');
+        return;
+      }
       if (!data?.verified) throw new Error('код не подтверждён');
       setDeviceReady(true);
       setDeviceChallengeRequired(false);
+      setDeviceCloudPasswordRequired(false);
       setDeviceIsTrusted(Boolean(data.is_trusted));
       setDeviceTrustedAt(data.trusted_at ?? null);
       setDeviceCode('');
+      setDeviceCloudPassword('');
       setDeviceMessage('устройство подтверждено. доступ к rhythm открыт.');
     } catch (error) {
       setDeviceMessage(makeError(error, 'неверный или просроченный код'));
@@ -642,8 +785,41 @@ export default function App() {
     }
   }
 
+
+  async function verifyDeviceCloudPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!session || !deviceCloudPassword) return;
+    setDeviceChecking(true);
+    setDeviceMessage('проверяем облачный пароль...');
+    try {
+      const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+        body: {
+          action: 'verify_cloud_password',
+          device_key: getPersistentDeviceKey(deviceKeyRef),
+          password: deviceCloudPassword,
+        },
+      });
+      if (error) throw error;
+      if (!data?.verified) throw new Error(data?.error || 'облачный пароль не подтверждён');
+      setDeviceReady(true);
+      setDeviceChallengeRequired(false);
+      setDeviceCloudPasswordRequired(false);
+      setDeviceIsTrusted(Boolean(data.is_trusted));
+      setDeviceTrustedAt(data.trusted_at ?? null);
+      setDeviceCode('');
+      setDeviceCloudPassword('');
+      setDeviceMessage('устройство подтверждено. доступ к rhythm открыт.');
+    } catch (error) {
+      setDeviceMessage(makeError(error, 'неверный облачный пароль'));
+    } finally {
+      setDeviceChecking(false);
+    }
+  }
+
   async function resendDeviceCode() {
     if (!session || deviceChecking) return;
+    setDeviceCloudPasswordRequired(false);
+    setDeviceCloudPassword('');
     setDeviceChecking(true);
     try {
       const descriptor = getDeviceDescriptor();
@@ -724,7 +900,8 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (activePage === 'profile' && deviceReady) void refreshDeviceList();
+    if (activePage === 'settings' && deviceReady) { void refreshDeviceList(); void loadCloudPasswordStatus(); }
+    if (activePage === 'profile' && deviceReady) void loadGiftData();
   }, [activePage, deviceReady, session?.user.id]);
 
   async function loadChatWallpaper(ownerId: string, partnerId: string) {
@@ -2241,7 +2418,28 @@ export default function App() {
           <div className="auth-label">ЗАЩИТА АККАУНТА</div>
           <h1>{deviceBanned ? 'аккаунт заблокирован' : deviceChecking ? 'проверяем устройство' : 'подтверди новое устройство'}</h1>
           <p className="auth-description">{deviceMessage || 'для продолжения нужен код из письма, привязанного к аккаунту.'}</p>
-          {!deviceBanned && deviceChallengeRequired ? (
+          {!deviceBanned && deviceCloudPasswordRequired ? (
+            <form className="auth-form" onSubmit={(event) => void verifyDeviceCloudPassword(event)}>
+              <label>
+                облачный пароль
+                <input
+                  type="password"
+                  value={deviceCloudPassword}
+                  onChange={(event) => setDeviceCloudPassword(event.target.value)}
+                  autoComplete="current-password"
+                  placeholder="введи облачный пароль"
+                  maxLength={128}
+                  required
+                />
+              </label>
+              <button className="primary-button" disabled={deviceChecking || !deviceCloudPassword}>
+                {deviceChecking ? 'проверяем...' : 'подтвердить и войти'}
+              </button>
+              <button type="button" className="device-resend-button" disabled={deviceChecking} onClick={() => { setDeviceCloudPasswordRequired(false); setDeviceCloudPassword(''); setDeviceMessage('можно запросить новый код подтверждения.'); }}>
+                вернуться к коду
+              </button>
+            </form>
+          ) : !deviceBanned && deviceChallengeRequired ? (
             <form className="auth-form" onSubmit={(event) => void verifyNewDevice(event)}>
               <label>
                 код из письма
@@ -2268,7 +2466,7 @@ export default function App() {
             </button>
           ) : null}
           <button type="button" className="device-logout-button" onClick={() => void handleLogout()}>выйти из аккаунта</button>
-          {!deviceBanned && <div className="settings-hint">код действует 10 минут. после подтверждения устройство станет доверенным через 48 часов.</div>}
+          {!deviceBanned && <div className="settings-hint">код действует 10 минут. для обычных пользователей устройство станет доверенным через 48 часов; у владельца и администратора после подтверждения проверки доступ открывается сразу.</div>}
         </section>
       </main>
     );
@@ -2278,12 +2476,21 @@ export default function App() {
   return (
     <main className={`app-shell theme-${userSettings.theme} accent-${userSettings.accent_color}`} style={{ '--rhythm-message-font-size': `${userSettings.message_font_size}px`, '--rhythm-message-radius': `${userSettings.message_radius}px` } as CSSProperties}>
       <div
-        className={`workspace ${activePage === 'profile' ? 'profile-open' : ''} ${activePage === 'community' ? 'community-open' : ''} ${mobileChatOpen ? 'mobile-chat' : ''}`}
+        className={`workspace ${activePage === 'profile' ? 'profile-open' : ''} ${activePage === 'settings' ? 'settings-open' : ''} ${activePage === 'community' ? 'community-open' : ''} ${mobileChatOpen ? 'mobile-chat' : ''}`}
       >
+        <nav className="desktop-rail" aria-label="навигация rhythm">
+          <div className="desktop-rail-mark">r.</div>
+          <button type="button" className={activePage === 'chats' || activePage === 'community' ? 'active' : ''} onClick={() => { setActivePage('chats'); setMobileChatOpen(false); }} title="чаты"><span>▤</span><small>чаты</small></button>
+          <button type="button" className={activePage === 'search' ? 'active' : ''} onClick={() => { setActivePage('search'); setMobileChatOpen(false); }} title="поиск"><span>⌕</span><small>поиск</small></button>
+          <button type="button" className={activePage === 'profile' ? 'active' : ''} onClick={() => { setActivePage('profile'); setMobileChatOpen(false); }} title="профиль"><span>◉</span><small>профиль</small></button>
+          <button type="button" className={activePage === 'settings' ? 'active' : ''} onClick={() => { setActivePage('settings'); setMobileChatOpen(false); }} title="настройки"><span>⚙</span><small>настройки</small></button>
+        </nav>
         <aside className="sidebar">
           <div className="sidebar-header">
             <div className="brand">rhythm<span>.</span></div>
-            <span className="beta-chip">BETA</span>
+            <button type="button" className="mobile-profile-trigger" onClick={() => { setActivePage('profile'); setMobileChatOpen(false); }} aria-label="открыть профиль">
+              <Avatar profile={myProfile} online={onlineUserIds.includes(session.user.id)} />
+            </button>
           </div>
 
           <div className="sidebar-title">
@@ -2380,6 +2587,14 @@ export default function App() {
             ))}
           </div>
 
+          {activePage !== 'search' && (
+            <div className="chat-filter-tabs" role="tablist" aria-label="фильтр чатов">
+              {([['all', 'все'], ['personal', 'личные'], ['groups', 'группы'], ['channels', 'каналы']] as [ChatFilter, string][]).map(([filter, label]) => (
+                <button key={filter} type="button" role="tab" aria-selected={chatFilter === filter} className={chatFilter === filter ? 'active' : ''} onClick={() => setChatFilter(filter)}>{label}</button>
+              ))}
+            </div>
+          )}
+
           <div className="sidebar-list">
             {activePage === 'search' ? (
               <div className="search-results">
@@ -2411,7 +2626,7 @@ export default function App() {
               </div>
             ) : (
               <>
-                {chats.length > 0 && (
+                {(chatFilter === 'all' || chatFilter === 'personal') && chats.length > 0 && (
                   <>
                     <div className="sidebar-section-label">личные чаты</div>
                     {chats.map((chat) => (
@@ -2448,7 +2663,7 @@ export default function App() {
                   </>
                 )}
 
-                {sidebarGroups.length > 0 && (
+                {(chatFilter === 'all' || chatFilter === 'groups') && sidebarGroups.length > 0 && (
                   <>
                     <div className="sidebar-section-label">группы</div>
                     {sidebarGroups.map((group) => (
@@ -2468,7 +2683,7 @@ export default function App() {
                   </>
                 )}
 
-                {sidebarChannels.length > 0 && (
+                {(chatFilter === 'all' || chatFilter === 'channels') && sidebarChannels.length > 0 && (
                   <>
                     <div className="sidebar-section-label">каналы</div>
                     {sidebarChannels.map((channel) => (
@@ -2488,7 +2703,7 @@ export default function App() {
                   </>
                 )}
 
-                {!loadingChats && !chats.length && !sidebarGroups.length && !sidebarChannels.length && (
+                {!loadingChats && !(chatFilter === 'all' ? (chats.length || sidebarGroups.length || sidebarChannels.length) : chatFilter === 'personal' ? chats.length : chatFilter === 'groups' ? sidebarGroups.length : sidebarChannels.length) && (
                   <div className="empty-list">
                     <div className="empty-icon">✳</div>
                     <strong>пока здесь тихо</strong>
@@ -2540,8 +2755,35 @@ export default function App() {
               }}
             />
           ) : activePage === 'profile' ? (
-            <div className="profile-view">
+            <div className="profile-view readonly-profile-view">
+              <div className="profile-card readonly-profile-card">
+                <div className="avatar-editor-preview"><Avatar profile={myProfile} large online={onlineUserIds.includes(session.user.id)} /></div>
+                <div className="profile-name">{displayName(myProfile)}</div>
+                <div className="profile-username">@{myProfile?.username ?? 'загрузка...'}</div>
+                <p className="readonly-profile-bio">{myProfile?.bio?.trim() || 'описание пока не добавлено'}</p>
+                <div className="profile-stars-card">
+                  <span className="profile-stars-icon">★</span>
+                  <div><strong>{starBalance.toLocaleString('ru-RU')}</strong><small>звёзд Rhythm</small></div>
+                  <button type="button" onClick={() => setActivePage('settings')}>настройки</button>
+                </div>
+                <section className="profile-gifts-section">
+                  <div className="settings-section-heading"><div><strong>мои подарки</strong><small>подарки, которые тебе отправили</small></div><span className="settings-section-icon">✦</span></div>
+                  {receivedGifts.length ? (
+                    <div className="profile-gifts-grid">
+                      {receivedGifts.map((gift) => (
+                        <div className="profile-gift-item" key={gift.gift_id} title={`${gift.gift_name} от @${gift.sender_username}`}>
+                          <strong>{gift.gift_icon}</strong><span>{gift.gift_name}</span><small>от @{gift.sender_username}</small>{gift.message && <small className="profile-gift-message">{gift.message}</small>}
+                        </div>
+                      ))}
+                    </div>
+                  ) : <p className="settings-hint">подарков пока нет. они появятся здесь, когда кто-нибудь отправит тебе подарок.</p>}
+                </section>
+              </div>
+            </div>
+          ) : activePage === 'settings' ? (
+            <div className="profile-view settings-page-view">
               <div className="profile-card">
+                <div className="settings-page-heading"><span className="settings-page-kicker">RHYTHM</span><h1>настройки</h1><p>оформление, конфиденциальность и безопасность аккаунта</p></div>
                 <div className="settings-quick-nav" aria-label="разделы настроек">
                   <button type="button" onClick={() => document.getElementById('settings-customization')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>◈ кастомизация</button>
                   <button type="button" onClick={() => document.getElementById('settings-chats')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>▤ настройки чатов</button>
@@ -2752,6 +2994,19 @@ export default function App() {
                     <span><strong>показывать статус «в сети»</strong><small>если выключено, другие не увидят твой онлайн</small></span>
                     <input type="checkbox" checked={userSettings.show_online_status} onChange={(event) => void saveUserSetting('show_online_status', event.target.checked)} />
                   </label>
+                  <div className="cloud-password-card">
+                    <div className="cloud-password-heading"><div><strong>облачный пароль</strong><small>необязательный дополнительный этап входа на новых устройствах</small></div><span className={cloudPasswordEnabled ? 'cloud-password-state on' : 'cloud-password-state'}>{cloudPasswordEnabled ? 'включён' : 'выключен'}</span></div>
+                    {cloudPasswordEnabled && (
+                      <label className="settings-control"><span>текущий облачный пароль</span><input type="password" value={cloudPasswordCurrent} onChange={(event) => setCloudPasswordCurrent(event.target.value)} autoComplete="current-password" placeholder="для смены или отключения" /></label>
+                    )}
+                    <label className="settings-control"><span>{cloudPasswordEnabled ? 'новый облачный пароль' : 'создать облачный пароль'}</span><input type="password" value={cloudPassword} onChange={(event) => setCloudPassword(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="не менее 8 символов" /></label>
+                    <label className="settings-control"><span>повторить облачный пароль</span><input type="password" value={cloudPasswordConfirm} onChange={(event) => setCloudPasswordConfirm(event.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="повтори пароль" /></label>
+                    <div className="cloud-password-actions">
+                      <button type="button" className="save-profile-button" disabled={!deviceIsTrusted || cloudPasswordBusy || !cloudPassword} onClick={() => void saveCloudPassword()}>{cloudPasswordBusy ? 'сохраняем...' : cloudPasswordEnabled ? 'изменить пароль' : 'включить облачный пароль'}</button>
+                      {cloudPasswordEnabled && <button type="button" className="chat-action-button delete" disabled={!deviceIsTrusted || cloudPasswordBusy || !cloudPasswordCurrent} onClick={() => void disableCloudPassword()}>отключить</button>}
+                    </div>
+                    <div className="settings-hint">после кода из почты новый вход попросит этот пароль. если функция выключена, вход завершится сразу после кода. управлять настройкой можно только с доверенного устройства.</div>
+                  </div>
                   <div className="settings-hint">заблокированные пользователи управляются отдельно в разделе «личная блокировка» ниже.</div>
                 </section>
 
@@ -2808,7 +3063,7 @@ export default function App() {
                     ))}
                     {!deviceList.length && <div className="settings-hint">список пока пуст или ещё не обновлён.</div>}
                   </div>
-                  <div className="settings-hint">новое устройство подтверждается кодом из почты. первые 48 часов оно не может завершать другие сессии или менять права доступа.</div>
+                  <div className="settings-hint">новое устройство подтверждается кодом из почты и, если включён, облачным паролем. обычные устройства получают доверие через 48 часов; владелец и администратор после проверки почты получают доверие сразу.</div>
                 </section>
 
                 {['owner', 'admin', 'moderator'].includes(myRole) && (
@@ -2862,6 +3117,10 @@ export default function App() {
                             <button type="button" className="save-profile-button" disabled={adminBusy || !deviceIsTrusted || adminTargetRole === adminTarget.role} onClick={() => void setAdminTargetRoleAction()}>
                               сохранить роль
                             </button>
+                            <div className="admin-stars-grant">
+                              <label className="settings-control"><span>начислить звёзды</span><input type="number" min="1" max="1000000" value={adminStarGrant} onChange={(event) => setAdminStarGrant(event.target.value)} /></label>
+                              <button type="button" className="save-profile-button" disabled={adminBusy || !deviceIsTrusted} onClick={() => void grantStarsToTarget()}>начислить</button>
+                            </div>
                           </>
                         )}
                       </div>
@@ -3096,16 +3355,7 @@ export default function App() {
                       void sendMessage();
                     }}
                   >
-                    <RecorderControls
-                      conversationId={selectedChat.id}
-                      userId={session.user.id}
-                      disabled={sendBusy}
-                      onSent={() => {
-                        void loadMessages(selectedChat.id);
-                        void loadChats(session.user.id);
-                      }}
-                    />
-                    <GifUploadButton
+                    <AttachmentUploadButton
                       conversationId={selectedChat.id}
                       userId={session.user.id}
                       disabled={sendBusy}
@@ -3118,8 +3368,19 @@ export default function App() {
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
                       onKeyDown={handleComposerKeyDown}
-                      placeholder="напиши сообщение..."
+                      placeholder="сообщение..."
                       rows={1}
+                    />
+                    <button type="button" className="composer-tool-button gift-trigger" onClick={() => { setGiftPickerOpen((value) => !value); setEmojiPickerOpen(false); }} aria-label="отправить подарок">♔</button>
+                    <button type="button" className="composer-tool-button emoji-trigger" onClick={() => { setEmojiPickerOpen((value) => !value); setGiftPickerOpen(false); }} aria-label="эмодзи">☺</button>
+                    <RecorderControls
+                      conversationId={selectedChat.id}
+                      userId={session.user.id}
+                      disabled={sendBusy}
+                      onSent={() => {
+                        void loadMessages(selectedChat.id);
+                        void loadChats(session.user.id);
+                      }}
                     />
                     <button
                       className="send-button"
@@ -3130,6 +3391,27 @@ export default function App() {
                       {sendBusy ? '…' : '↑'}
                     </button>
                   </form>
+                  {emojiPickerOpen && (
+                    <div className="composer-popover emoji-popover">
+                      {['🙂', '😂', '❤️', '👍', '🔥', '✨', '🥳', '😎', '👀', '🙏', '🎉', '💜'].map((emoji) => (
+                        <button type="button" key={emoji} onClick={() => { setDraft((current) => `${current}${emoji}`); setEmojiPickerOpen(false); }}>{emoji}</button>
+                      ))}
+                    </div>
+                  )}
+                  {giftPickerOpen && (
+                    <div className="composer-popover gift-popover">
+                      <div className="gift-popover-heading"><strong>подарки</strong><span>★ {starBalance.toLocaleString('ru-RU')}</span></div>
+                      <input value={giftMessage} onChange={(event) => setGiftMessage(event.target.value)} maxLength={160} placeholder="подпись к подарку (необязательно)" />
+                      <div className="gift-picker-grid">
+                        {giftCatalog.map((gift) => (
+                          <button type="button" key={gift.id} disabled={giftBusy || starBalance < gift.price} onClick={() => void sendRhythmGift(gift.id)}>
+                            <strong>{gift.icon}</strong><span>{gift.name}</span><small>★ {gift.price}</small>
+                          </button>
+                        ))}
+                      </div>
+                      <small className="settings-hint">звёзды отображаются в твоём профиле. пополнение бета-баланса выполняет владелец.</small>
+                    </div>
+                  )}
                   <div className="composer-hint">
                     enter — отправить · shift + enter — новая строка
                   </div>
@@ -3215,6 +3497,14 @@ export default function App() {
         >
           <span className="nav-symbol">◉</span>
           <span>профиль</span>
+        </button>
+        <button
+          className={activePage === 'settings' ? 'active' : ''}
+          type="button"
+          onClick={() => { setActivePage('settings'); setMobileChatOpen(false); }}
+        >
+          <span className="nav-symbol">⚙</span>
+          <span>настройки</span>
         </button>
       </nav>
 
@@ -3436,6 +3726,10 @@ export function MessageAttachment({
     );
   }
 
+  if (message.message_type === 'video' || message.mime_type?.startsWith('video/')) {
+    return <div className="video-file-attachment"><video controls playsInline preload="metadata" src={url} /><small>видеофайл</small></div>;
+  }
+
   if (message.mime_type?.startsWith('image/')) {
     return (
       <div className="image-attachment-wrap">
@@ -3451,6 +3745,76 @@ export function MessageAttachment({
   }
 
   return <a className="media-download" href={url} target="_blank" rel="noreferrer">открыть вложение</a>;
+}
+
+export function AttachmentUploadButton({
+  conversationId,
+  userId,
+  disabled = false,
+  onSent,
+}: {
+  conversationId: string;
+  userId: string;
+  disabled?: boolean;
+  onSent: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function uploadAttachment(file: File) {
+    setError('');
+    if (!file.size) { setError('файл пустой'); return; }
+    if (file.size > 100 * 1024 * 1024) { setError('файл не должен превышать 100 МБ'); return; }
+    const mimeType = file.type || 'application/octet-stream';
+    const messageType = mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('video/') ? 'video' : 'file';
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-100) || 'attachment';
+    const unique = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const path = `${conversationId}/${userId}/${unique}-${safeName}`;
+    setBusy(true);
+    try {
+      const { error: uploadError } = await supabase.storage.from('chat-media').upload(path, file, {
+        contentType: mimeType,
+        cacheControl: '3600',
+        upsert: false,
+      });
+      if (uploadError) throw uploadError;
+      const { error: messageError } = await supabase.from('messages').insert({
+        conversation_id: conversationId,
+        sender_id: userId,
+        message_type: messageType,
+        content: '',
+        media_path: path,
+        mime_type: mimeType,
+        file_size: file.size,
+      });
+      if (messageError) {
+        await supabase.storage.from('chat-media').remove([path]);
+        throw messageError;
+      }
+      onSent();
+    } catch (uploadError) {
+      setError(makeError(uploadError, 'не удалось отправить вложение'));
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  }
+
+  return (
+    <div className="gif-upload-control attachment-upload-control">
+      <input ref={inputRef} className="visually-hidden" type="file" accept="image/*,video/*,.pdf,.txt,.doc,.docx,.zip,.7z,.rar,.mp3,.wav,.ogg" onChange={(event) => {
+        const file = event.target.files?.[0];
+        if (file) void uploadAttachment(file);
+      }} />
+      <button type="button" className="gif-upload-button attachment-button" disabled={disabled || busy} onClick={() => inputRef.current?.click()} title="прикрепить файл" aria-label="прикрепить файл">
+        {busy ? '…' : '⌁'}
+      </button>
+      {error && <span className="gif-upload-error">{error}</span>}
+    </div>
+  );
 }
 
 export function GifUploadButton({
@@ -3737,16 +4101,15 @@ export function RecorderControls({
   return (
     <div className="recorder-controls">
       {recording ? (
-        <div className="recording-status">
+        <div className="recording-status" aria-live="polite">
           <span className="recording-dot" />
-          {recording === 'voice' ? 'идёт запись голоса' : 'идёт запись кружка'}
           <strong>{formatDuration(elapsed)}</strong>
-          <button type="button" className="record-stop" onClick={stopRecording}>остановить и отправить</button>
+          <button type="button" className="record-stop" onClick={stopRecording} aria-label="остановить запись и отправить" title="остановить и отправить" />
         </div>
       ) : (
         <>
           <button type="button" className="media-tool-button media-tool-icon" aria-label="записать голосовое сообщение" title="голосовое сообщение" disabled={disabled || busy} onClick={() => void startRecording('voice')}>
-            {busy ? '…' : '♫'}
+            {busy ? '…' : '♩'}
           </button>
           <button type="button" className="media-tool-button media-tool-icon" aria-label="записать видеокружок" title="видеокружок" disabled={disabled || busy} onClick={() => void startRecording('video_note')}>
             ◉
