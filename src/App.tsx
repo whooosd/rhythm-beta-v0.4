@@ -665,7 +665,8 @@ export default function App() {
         .maybeSingle();
 
       if (!readError && persisted && key in persisted) {
-        const persistedValue = (persisted as Record<string, unknown>)[key] as UserSettings[K];
+        const persistedRecord = persisted as unknown as Record<string, unknown>;
+        const persistedValue = persistedRecord[key] as UserSettings[K];
         setUserSettings((current) => ({ ...current, [key]: persistedValue }));
         if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean(persistedValue));
       } else {
