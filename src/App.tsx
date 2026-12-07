@@ -1,8 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
+import type { ChangeEvent, CSSProperties, FormEvent, KeyboardEvent } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './utils/supabase';
 import './App.css';
+
+type UserSettings = {
+  theme: 'dark' | 'midnight' | 'light';
+  accent_color: 'violet' | 'blue' | 'green' | 'pink' | 'orange' | 'gray';
+  message_font_size: number;
+  message_radius: number;
+  show_online_status: boolean;
+  notifications_enabled: boolean;
+  notification_sound_enabled: boolean;
+};
+
+const DEFAULT_USER_SETTINGS: UserSettings = {
+  theme: 'dark',
+  accent_color: 'violet',
+  message_font_size: 13,
+  message_radius: 17,
+  show_online_status: false,
+  notifications_enabled: true,
+  notification_sound_enabled: true,
+};
 
 type Profile = {
   id: string;
@@ -45,6 +66,28 @@ type Chat = {
 };
 
 type PinnedMessage = Message & { pinned_at: string };
+
+type ChatWallpaper = {
+  owner_id: string;
+  partner_id: string;
+  wallpaper_path: string | null;
+  wallpaper_type: 'default' | 'image';
+  wallpaper_dim: number;
+  wallpaper_blur: number;
+  imageUrl?: string | null;
+};
+
+ type AdminTarget = Profile & { role: string; is_banned: boolean; ban_reason?: string | null };
+
+type DeviceInfo = {
+  device_id: string;
+  device_name: string;
+  platform: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  is_trusted: boolean;
+  is_current: boolean;
+};
 
 type StoryEntry = {
   id: string;
@@ -154,29 +197,65 @@ async function makeSquareAvatar(file: File, zoom: number): Promise<Blob> {
   });
 }
 
+function getPersistentDeviceKey(ref: { current: string | null }) {
+  if (ref.current) return ref.current;
+  const storageName = 'rhythm-device-key-v1';
+  let key = '';
+  try {
+    key = localStorage.getItem(storageName) || '';
+    if (!key) {
+      key = crypto.randomUUID();
+      localStorage.setItem(storageName, key);
+    }
+  } catch {
+    key = crypto.randomUUID();
+  }
+  ref.current = key;
+  return key;
+}
+
+function getDeviceDescriptor() {
+  const userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  const platform = /android/i.test(userAgent) ? 'android'
+    : /iphone|ipad|ipod/i.test(userAgent) ? 'ios'
+      : /windows/i.test(userAgent) ? 'windows'
+        : /macintosh|mac os/i.test(userAgent) ? 'macos'
+          : /linux/i.test(userAgent) ? 'linux' : 'browser';
+  const browser = /edg\//i.test(userAgent) ? 'edge'
+    : /opr\//i.test(userAgent) ? 'opera'
+      : /samsungbrowser/i.test(userAgent) ? 'samsung internet'
+        : /firefox\//i.test(userAgent) ? 'firefox'
+          : /chrome\//i.test(userAgent) ? 'chrome'
+            : /safari\//i.test(userAgent) ? 'safari' : 'browser';
+  return { device_name: `${platform} · ${browser}`, platform };
+}
+
 function Avatar({
   profile,
   large = false,
+  online = false,
 }: {
   profile?: Profile | null;
   large?: boolean;
+  online?: boolean;
 }) {
   const src = avatarSource(profile?.avatar_url);
 
-  if (src) {
-    return (
-      <img
-        className={`avatar ${large ? 'avatar-large' : ''}`}
-        src={src}
-        alt={displayName(profile)}
-      />
-    );
-  }
-
   return (
-    <div className={`avatar avatar-fallback ${large ? 'avatar-large' : ''}`}>
-      {initials(profile)}
-    </div>
+    <span className={`avatar-shell ${large ? 'avatar-shell-large' : ''}`}>
+      {src ? (
+        <img
+          className={`avatar ${large ? 'avatar-large' : ''}`}
+          src={src}
+          alt={displayName(profile)}
+        />
+      ) : (
+        <span className={`avatar avatar-fallback ${large ? 'avatar-large' : ''}`}>
+          {initials(profile)}
+        </span>
+      )}
+      {online && <span className="avatar-online-indicator" aria-label="в сети" title="в сети" />}
+    </span>
   );
 }
 
@@ -190,6 +269,19 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
 
+  // Every new browser/device must prove access to the account email before app data is unlocked.
+  const [deviceReady, setDeviceReady] = useState(false);
+  const [deviceChecking, setDeviceChecking] = useState(false);
+  const [deviceChallengeRequired, setDeviceChallengeRequired] = useState(false);
+  const [deviceBanned, setDeviceBanned] = useState(false);
+  const [deviceCode, setDeviceCode] = useState('');
+  const [deviceMessage, setDeviceMessage] = useState('');
+  const [deviceIsTrusted, setDeviceIsTrusted] = useState(false);
+  const [deviceTrustedAt, setDeviceTrustedAt] = useState<string | null>(null);
+  const [deviceList, setDeviceList] = useState<DeviceInfo[]>([]);
+  const [deviceListBusy, setDeviceListBusy] = useState(false);
+  const deviceKeyRef = useRef<string | null>(null);
+
   // Account profile
   const [myProfile, setMyProfile] = useState<Profile | null>(null);
   const [editUsername, setEditUsername] = useState('');
@@ -197,6 +289,8 @@ export default function App() {
   const [editBio, setEditBio] = useState('');
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileMessage, setProfileMessage] = useState('');
+  const [userSettings, setUserSettings] = useState<UserSettings>(DEFAULT_USER_SETTINGS);
+  const [settingsBusy, setSettingsBusy] = useState(false);
 
   // Avatar editor
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
@@ -218,6 +312,18 @@ export default function App() {
   );
   const [notificationSoundEnabled, setNotificationSoundEnabled] = useState(true);
   const notificationAudioContextRef = useRef<AudioContext | null>(null);
+
+  // Per-contact wallpapers. These settings belong to this account and this partner only.
+  const [chatWallpaper, setChatWallpaper] = useState<ChatWallpaper | null>(null);
+  const [wallpaperBusy, setWallpaperBusy] = useState(false);
+  const wallpaperInputRef = useRef<HTMLInputElement>(null);
+
+  // Platform roles are read from the protected user_roles table.
+  const [myRole, setMyRole] = useState('user');
+  const [adminLookupInput, setAdminLookupInput] = useState('');
+  const [adminTarget, setAdminTarget] = useState<AdminTarget | null>(null);
+  const [adminTargetRole, setAdminTargetRole] = useState('user');
+  const [adminBusy, setAdminBusy] = useState(false);
 
   // Search
   const [searchTerm, setSearchTerm] = useState('');
@@ -334,6 +440,95 @@ export default function App() {
     };
   }, []);
 
+  // Verify this browser session before loading any private app data.
+  useEffect(() => {
+    if (!session) {
+      setDeviceReady(false);
+      setDeviceChecking(false);
+      setDeviceChallengeRequired(false);
+      setDeviceBanned(false);
+      setDeviceCode('');
+      setDeviceMessage('');
+      setDeviceIsTrusted(false);
+      setDeviceTrustedAt(null);
+      setDeviceList([]);
+      return;
+    }
+    let active = true;
+    setDeviceReady(false);
+    setDeviceChecking(true);
+    setDeviceChallengeRequired(false);
+    setDeviceBanned(false);
+    setDeviceMessage('проверяем это устройство...');
+
+    const requestDeviceAccess = async () => {
+      try {
+        const deviceKey = getPersistentDeviceKey(deviceKeyRef);
+        const descriptor = getDeviceDescriptor();
+        const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+          body: { action: 'request', device_key: deviceKey, ...descriptor },
+        });
+        if (error) throw error;
+        if (!active) return;
+        if (data?.banned) {
+          setDeviceBanned(true);
+          setDeviceChallengeRequired(false);
+          const until = data.banned_until ? ` до ${new Date(data.banned_until).toLocaleString('ru-RU')}` : '';
+          setDeviceMessage(`аккаунт заблокирован на платформе. причина: ${data.reason || 'не указана'}${until}`);
+          return;
+        }
+        if (data?.verified) {
+          setDeviceBanned(false);
+          setDeviceReady(true);
+          setDeviceIsTrusted(Boolean(data.is_trusted));
+          setDeviceTrustedAt(data.trusted_at ?? null);
+          setDeviceChallengeRequired(false);
+          setDeviceMessage('');
+        } else {
+          setDeviceChallengeRequired(true);
+          setDeviceMessage(data?.message || 'введи код из письма, чтобы подтвердить новое устройство');
+        }
+      } catch (error) {
+        if (!active) return;
+        setDeviceChallengeRequired(false);
+        setDeviceMessage(`не удалось проверить устройство: ${makeError(error, 'сервис защиты недоступен')}`);
+      } finally {
+        if (active) setDeviceChecking(false);
+      }
+    };
+
+    void requestDeviceAccess();
+    return () => { active = false; };
+  }, [session?.user.id]);
+
+  // Trust is calculated by the database; this timer only asks the server again at the 48-hour mark.
+  useEffect(() => {
+    if (!session || !deviceReady || deviceIsTrusted || !deviceTrustedAt) return;
+    const delay = Math.max(0, new Date(deviceTrustedAt).getTime() - Date.now()) + 1500;
+    const timer = window.setTimeout(async () => {
+      const { data, error } = await supabase.rpc('get_my_device_status');
+      if (error) return;
+      const row = Array.isArray(data) ? data[0] : data;
+      if (row?.is_trusted) {
+        setDeviceIsTrusted(true);
+        setDeviceTrustedAt(row.trusted_at ?? deviceTrustedAt);
+      }
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [session?.user.id, deviceReady, deviceIsTrusted, deviceTrustedAt]);
+
+  // Keep the device list's last-active timestamp current without sending it on every render.
+  useEffect(() => {
+    if (!session || !deviceReady) return;
+    const touch = async () => {
+      const { error } = await supabase.rpc('touch_my_device');
+      if (error) console.warn('device activity update:', error.message);
+    };
+    void touch();
+    const timer = window.setInterval(() => void touch(), 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [session?.user.id, deviceReady]);
+
   // Load the current user's profile.
   const loadMyProfile = useCallback(async (userId: string) => {
     const { data, error } = await supabase
@@ -349,6 +544,371 @@ export default function App() {
 
     setMyProfile((data as Profile | null) ?? null);
   }, []);
+
+  // Load account settings from Supabase. These preferences follow the account across devices.
+  useEffect(() => {
+    if (!session) {
+      setUserSettings(DEFAULT_USER_SETTINGS);
+      setNotificationSoundEnabled(DEFAULT_USER_SETTINGS.notification_sound_enabled);
+      return;
+    }
+    if (!deviceReady) return;
+    let active = true;
+    void supabase
+      .from('user_settings')
+      .select('theme, accent_color, message_font_size, message_radius, show_online_status, notifications_enabled, notification_sound_enabled')
+      .eq('user_id', session.user.id)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          setNotice(`не удалось загрузить настройки: ${error.message}`);
+          return;
+        }
+        const next = { ...DEFAULT_USER_SETTINGS, ...(data ?? {}) } as UserSettings;
+        setUserSettings(next);
+        setNotificationSoundEnabled(next.notification_sound_enabled);
+      });
+    return () => { active = false; };
+  }, [session, deviceReady]);
+
+  useEffect(() => {
+    if (!session) {
+      setMyRole('user');
+      setAdminTarget(null);
+      return;
+    }
+    if (!deviceReady) return;
+    let active = true;
+    void supabase.from('user_roles').select('role').eq('user_id', session.user.id).maybeSingle()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          // A missing migration must not accidentally grant administrative access.
+          setMyRole('user');
+          return;
+        }
+        setMyRole(data?.role ?? 'user');
+      });
+    return () => { active = false; };
+  }, [session, deviceReady]);
+
+  async function saveUserSetting<K extends keyof UserSettings>(key: K, value: UserSettings[K]) {
+    if (!session) return;
+    const previous = userSettings[key];
+    setUserSettings((current) => ({ ...current, [key]: value }));
+    if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean(value));
+    setSettingsBusy(true);
+    const { error } = await supabase
+      .from('user_settings')
+      .update({ [key]: value, updated_at: new Date().toISOString() } as never)
+      .eq('user_id', session.user.id);
+    setSettingsBusy(false);
+    if (error) {
+      setUserSettings((current) => ({ ...current, [key]: previous }));
+      if (key === 'notification_sound_enabled') setNotificationSoundEnabled(Boolean(previous));
+      setNotice(`не удалось сохранить настройку: ${error.message}`);
+    }
+  }
+
+  async function verifyNewDevice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!session || deviceCode.trim().length !== 6) return;
+    setDeviceChecking(true);
+    setDeviceMessage('проверяем код...');
+    try {
+      const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+        body: { action: 'verify', device_key: getPersistentDeviceKey(deviceKeyRef), code: deviceCode.trim() },
+      });
+      if (error) throw error;
+      if (data?.banned) {
+        setDeviceBanned(true);
+        setDeviceChallengeRequired(false);
+        const until = data.banned_until ? ` до ${new Date(data.banned_until).toLocaleString('ru-RU')}` : '';
+        setDeviceMessage(`аккаунт заблокирован на платформе. причина: ${data.reason || 'не указана'}${until}`);
+        return;
+      }
+      if (!data?.verified) throw new Error('код не подтверждён');
+      setDeviceReady(true);
+      setDeviceChallengeRequired(false);
+      setDeviceIsTrusted(Boolean(data.is_trusted));
+      setDeviceTrustedAt(data.trusted_at ?? null);
+      setDeviceCode('');
+      setDeviceMessage('устройство подтверждено. доступ к rhythm открыт.');
+    } catch (error) {
+      setDeviceMessage(makeError(error, 'неверный или просроченный код'));
+    } finally {
+      setDeviceChecking(false);
+    }
+  }
+
+  async function resendDeviceCode() {
+    if (!session || deviceChecking) return;
+    setDeviceChecking(true);
+    try {
+      const descriptor = getDeviceDescriptor();
+      const { data, error } = await supabase.functions.invoke('rhythm-device-auth', {
+        body: { action: 'request', device_key: getPersistentDeviceKey(deviceKeyRef), ...descriptor },
+      });
+      if (error) throw error;
+      if (data?.banned) {
+        setDeviceBanned(true);
+        setDeviceChallengeRequired(false);
+        const until = data.banned_until ? ` до ${new Date(data.banned_until).toLocaleString('ru-RU')}` : '';
+        setDeviceMessage(`аккаунт заблокирован на платформе. причина: ${data.reason || 'не указана'}${until}`);
+        return;
+      }
+      setDeviceBanned(false);
+      if (data?.verified) {
+        setDeviceReady(true);
+        setDeviceIsTrusted(Boolean(data.is_trusted));
+        setDeviceTrustedAt(data.trusted_at ?? null);
+        setDeviceChallengeRequired(false);
+        setDeviceMessage('устройство уже подтверждено');
+      } else {
+        setDeviceChallengeRequired(true);
+        setDeviceMessage(data?.message || 'проверь почту. код действует 10 минут.');
+      }
+    } catch (error) {
+      setDeviceMessage(makeError(error, 'не удалось отправить код повторно'));
+    } finally {
+      setDeviceChecking(false);
+    }
+  }
+
+  async function refreshDeviceList() {
+    if (!deviceReady) return;
+    setDeviceListBusy(true);
+    await supabase.rpc('touch_my_device');
+    const { data, error } = await supabase.rpc('list_my_devices');
+    setDeviceListBusy(false);
+    if (error) {
+      setNotice(`не удалось загрузить устройства: ${error.message}`);
+      return;
+    }
+    setDeviceList((data ?? []) as DeviceInfo[]);
+  }
+
+  async function revokeDevice(deviceId: string) {
+    if (!deviceIsTrusted || deviceListBusy) return;
+    setDeviceListBusy(true);
+    const { error } = await supabase.rpc('revoke_my_device', { p_device_id: deviceId });
+    setDeviceListBusy(false);
+    if (error) {
+      setNotice(error.message.includes('trusted_device_required') ? 'управление устройствами откроется после 48 часов' : `не удалось отключить устройство: ${error.message}`);
+      return;
+    }
+    await refreshDeviceList();
+    setNotice('доступ выбранного устройства отключён');
+  }
+
+  async function revokeAllOtherDevices() {
+    if (!deviceIsTrusted || deviceListBusy) return;
+    const confirmed = window.confirm('отключить все остальные устройства? текущее устройство останется авторизованным.');
+    if (!confirmed) return;
+    setDeviceListBusy(true);
+    const { data, error } = await supabase.rpc('revoke_all_other_devices');
+    if (error) {
+      setDeviceListBusy(false);
+      setNotice(error.message.includes('trusted_device_required') ? 'управление устройствами откроется после 48 часов' : `не удалось отключить устройства: ${error.message}`);
+      return;
+    }
+    const { error: authError } = await supabase.auth.signOut({ scope: 'others' });
+    setDeviceListBusy(false);
+    await refreshDeviceList();
+    if (authError) {
+      setNotice(`доступ к ${Number(data ?? 0)} другим устройствам отключён в rhythm, но Supabase не подтвердил отзыв их refresh-сессий: ${authError.message}`);
+      return;
+    }
+    setNotice(`отключено других устройств: ${Number(data ?? 0)}`);
+  }
+
+  useEffect(() => {
+    if (activePage === 'profile' && deviceReady) void refreshDeviceList();
+  }, [activePage, deviceReady, session?.user.id]);
+
+  async function loadChatWallpaper(ownerId: string, partnerId: string) {
+    const { data, error } = await supabase
+      .from('chat_wallpapers')
+      .select('owner_id, partner_id, wallpaper_path, wallpaper_type, wallpaper_dim, wallpaper_blur')
+      .eq('owner_id', ownerId)
+      .eq('partner_id', partnerId)
+      .maybeSingle();
+    if (error) {
+      if (error.code !== '42P01') setNotice(`не удалось загрузить обои: ${error.message}`);
+      setChatWallpaper(null);
+      return;
+    }
+    const wallpaper = data as ChatWallpaper | null;
+    if (wallpaper?.wallpaper_path && wallpaper.wallpaper_type === 'image') {
+      const { data: signed, error: signedError } = await supabase.storage
+        .from('wallpapers').createSignedUrl(wallpaper.wallpaper_path, 3600);
+      if (signedError) {
+        setNotice(`не удалось открыть обои: ${signedError.message}`);
+        setChatWallpaper(wallpaper);
+        return;
+      }
+      setChatWallpaper({ ...wallpaper, imageUrl: signed.signedUrl });
+    } else {
+      setChatWallpaper(wallpaper ?? null);
+    }
+  }
+
+  useEffect(() => {
+    if (!session || !deviceReady || !selectedChat) {
+      setChatWallpaper(null);
+      return;
+    }
+    void loadChatWallpaper(session.user.id, selectedChat.partner.id);
+  }, [session, deviceReady, selectedChatId]);
+
+  async function uploadChatWallpaper(file?: File | null) {
+    if (!session || !selectedChat || !file || wallpaperBusy) return;
+    if (!file.type.startsWith('image/')) {
+      setNotice('обои должны быть изображением');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setNotice('максимальный размер обоев — 8 мб');
+      return;
+    }
+    setWallpaperBusy(true);
+    try {
+      const extension = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+      const path = `${session.user.id}/${selectedChat.partner.id}/${Date.now()}.${extension}`;
+      const { error: uploadError } = await supabase.storage.from('wallpapers').upload(path, file, {
+        upsert: true,
+        contentType: file.type,
+      });
+      if (uploadError) throw uploadError;
+      const { error: rowError } = await supabase.from('chat_wallpapers').upsert({
+        owner_id: session.user.id,
+        partner_id: selectedChat.partner.id,
+        wallpaper_path: path,
+        wallpaper_type: 'image',
+        wallpaper_dim: 25,
+        wallpaper_blur: 0,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'owner_id,partner_id' });
+      if (rowError) throw rowError;
+      await loadChatWallpaper(session.user.id, selectedChat.partner.id);
+      setNotice(`обои для @${selectedChat.partner.username} сохранены`);
+    } catch (error) {
+      setNotice(makeError(error, 'не удалось сохранить обои'));
+    } finally {
+      setWallpaperBusy(false);
+      if (wallpaperInputRef.current) wallpaperInputRef.current.value = '';
+    }
+  }
+
+  async function resetChatWallpaper() {
+    if (!session || !selectedChat || wallpaperBusy) return;
+    setWallpaperBusy(true);
+    try {
+      const oldPath = chatWallpaper?.wallpaper_path;
+      const { error } = await supabase.from('chat_wallpapers').upsert({
+        owner_id: session.user.id,
+        partner_id: selectedChat.partner.id,
+        wallpaper_path: null,
+        wallpaper_type: 'default',
+        wallpaper_dim: 0,
+        wallpaper_blur: 0,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'owner_id,partner_id' });
+      if (error) throw error;
+      if (oldPath) await supabase.storage.from('wallpapers').remove([oldPath]);
+      setChatWallpaper(null);
+      setNotice('для этого чата восстановлены стандартные обои');
+    } catch (error) {
+      setNotice(makeError(error, 'не удалось сбросить обои'));
+    } finally {
+      setWallpaperBusy(false);
+    }
+  }
+
+  async function findAdminTarget() {
+    if (!['owner', 'admin', 'moderator'].includes(myRole)) return;
+    const username = adminLookupInput.trim().replace(/^@/, '').toLowerCase();
+    if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+      setNotice('введи корректный username');
+      return;
+    }
+    setAdminBusy(true);
+    try {
+      const { data: profile, error } = await supabase.from('profiles')
+        .select('id, username, display_name, bio, avatar_url').eq('username', username).maybeSingle();
+      if (error) throw error;
+      if (!profile) {
+        setAdminTarget(null);
+        setNotice('пользователь не найден');
+        return;
+      }
+      const [{ data: roleRow, error: roleError }, { data: banRows, error: banError }] = await Promise.all([
+        supabase.from('user_roles').select('role').eq('user_id', profile.id).maybeSingle(),
+        supabase.rpc('admin_get_user_ban', { p_target_user: profile.id }),
+      ]);
+      if (roleError) throw roleError;
+      if (banError) throw banError;
+      const ban = Array.isArray(banRows) ? banRows[0] : banRows;
+      setAdminTarget({
+        ...(profile as Profile),
+        role: roleRow?.role ?? 'user',
+        is_banned: Boolean(ban?.is_banned),
+        ban_reason: ban?.reason ?? null,
+      });
+      setAdminTargetRole(roleRow?.role ?? 'user');
+    } catch (error) {
+      setNotice(makeError(error, 'не удалось найти пользователя'));
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
+  async function setAdminTargetRoleAction() {
+    if (!adminTarget || myRole !== 'owner' || adminBusy) return;
+    setAdminBusy(true);
+    try {
+      const { error } = await supabase.rpc('admin_set_user_role', {
+        p_target_user: adminTarget.id,
+        p_new_role: adminTargetRole,
+      });
+      if (error) throw error;
+      setAdminTarget((current) => current ? { ...current, role: adminTargetRole } : current);
+      setNotice(`роль пользователя @${adminTarget.username} обновлена`);
+    } catch (error) {
+      setNotice(makeError(error, 'не удалось изменить роль'));
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
+  async function toggleAdminBan() {
+    if (!adminTarget || !['owner', 'admin', 'moderator'].includes(myRole) || adminBusy) return;
+    setAdminBusy(true);
+    try {
+      if (adminTarget.is_banned) {
+        const { error } = await supabase.rpc('admin_unban_user', { p_target_user: adminTarget.id });
+        if (error) throw error;
+        setAdminTarget((current) => current ? { ...current, is_banned: false, ban_reason: null } : current);
+        setNotice(`бан @${adminTarget.username} снят`);
+      } else {
+        const reason = window.prompt('причина глобальной блокировки:')?.trim();
+        if (!reason) return;
+        const { error } = await supabase.rpc('admin_ban_user', {
+          p_target_user: adminTarget.id,
+          p_reason: reason,
+          p_banned_until: null,
+        });
+        if (error) throw error;
+        setAdminTarget((current) => current ? { ...current, is_banned: true, ban_reason: reason } : current);
+        setNotice(`пользователь @${adminTarget.username} заблокирован на платформе`);
+      }
+    } catch (error) {
+      setNotice(makeError(error, 'не удалось выполнить действие'));
+    } finally {
+      setAdminBusy(false);
+    }
+  }
 
   // Keep edit fields synchronized with the latest saved profile.
   useEffect(() => {
@@ -755,6 +1315,8 @@ export default function App() {
       return;
     }
 
+    if (!deviceReady) return;
+
     void loadMyProfile(session.user.id);
     void loadChats(session.user.id);
     void loadSidebarCommunities(session.user.id);
@@ -765,11 +1327,11 @@ export default function App() {
       .catch((error) => console.warn('expired story cleanup:', makeError(error, 'cleanup failed')))
       .then(() => loadStories())
       .catch((error) => setNotice(makeError(error, 'не удалось загрузить истории')));
-  }, [session, loadMyProfile, loadChats, loadSidebarCommunities, loadBlockedUsers, cleanupExpiredOwnStories, loadStories]);
+  }, [session, deviceReady, loadMyProfile, loadChats, loadSidebarCommunities, loadBlockedUsers, cleanupExpiredOwnStories, loadStories]);
 
   // Keep stories fresh while the app remains open and remove this user's expired uploads.
   useEffect(() => {
-    if (!session) return;
+    if (!session || !deviceReady) return;
     const refreshStories = () => {
       void cleanupExpiredOwnStories(session.user.id)
         .catch((error) => console.warn('expired story cleanup:', makeError(error, 'cleanup failed')))
@@ -787,41 +1349,48 @@ export default function App() {
       window.clearInterval(refresh);
       void supabase.removeChannel(channel);
     };
-  }, [session, cleanupExpiredOwnStories, loadStories]);
+  }, [session, deviceReady, cleanupExpiredOwnStories, loadStories]);
 
-  // Publish this account's online presence and watch other signed-in accounts.
+  // Subscribe to other users even when this account hides its own online status.
+  // Privacy controls whether we publish our presence, not whether we can see theirs.
   useEffect(() => {
-    if (!session) {
+    if (!session || !deviceReady) {
       setOnlineUserIds([]);
       return;
     }
     const channel = supabase.channel('rhythm-online-presence', {
       config: { presence: { key: session.user.id } },
     });
-    channel.on('presence', { event: 'sync' }, () => {
+    const syncPresence = () => {
       const state = channel.presenceState() as Record<string, Array<{ user_id?: string }>>;
-      const ids = Object.values(state).flat().map((meta) => meta.user_id).filter((id): id is string => Boolean(id));
+      const ids = Object.values(state).flat()
+        .map((meta) => meta.user_id)
+        .filter((id): id is string => Boolean(id));
       setOnlineUserIds([...new Set(ids)]);
-    });
+    };
+    channel.on('presence', { event: 'sync' }, syncPresence);
+    channel.on('presence', { event: 'join' }, syncPresence);
+    channel.on('presence', { event: 'leave' }, syncPresence);
     channel.subscribe(async (status) => {
-      if (status === 'SUBSCRIBED') {
+      if (status === 'SUBSCRIBED' && userSettings.show_online_status) {
         await channel.track({ user_id: session.user.id, online_at: new Date().toISOString() });
       }
+      if (status === 'SUBSCRIBED') syncPresence();
     });
     return () => {
       void supabase.removeChannel(channel);
       setOnlineUserIds((current) => current.filter((id) => id !== session.user.id));
     };
-  }, [session]);
+  }, [session, deviceReady, userSettings.show_online_status]);
 
   // Listen for incoming messages in every conversation visible to this account.
   useEffect(() => {
-    if (!session) return;
+    if (!session || !deviceReady) return;
     const channel = supabase
       .channel(`rhythm-incoming-notifications-${session.user.id}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
         const message = payload.new as Message;
-        if (!message || message.sender_id === session.user.id || message.deleted_at) return;
+        if (!userSettings.notifications_enabled || !message || message.sender_id === session.user.id || message.deleted_at) return;
         const chat = chats.find((item) => item.id === message.conversation_id);
         const senderName = chat ? displayName(chat.partner) : 'новое сообщение';
         const body = message.message_type === 'text'
@@ -831,7 +1400,7 @@ export default function App() {
               : message.mime_type === 'image/gif' ? 'GIF' : 'вложение';
         playIncomingMessageSound();
         setNotice(`${senderName}: ${body}`);
-        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        if (userSettings.notifications_enabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           const notification = new Notification(senderName, { body, tag: `rhythm-${message.id}` });
           notification.onclick = () => {
             window.focus();
@@ -844,11 +1413,11 @@ export default function App() {
       })
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
-  }, [session, chats, notificationSoundEnabled]);
+  }, [session, deviceReady, chats, notificationSoundEnabled, userSettings.notifications_enabled]);
 
   // Realtime updates for the selected conversation.
   useEffect(() => {
-    if (!session || !selectedChatId) {
+    if (!session || !deviceReady || !selectedChatId) {
       setMessages([]);
       setPinnedMessages([]);
       return;
@@ -887,11 +1456,11 @@ export default function App() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [session, selectedChatId, loadMessages, loadChats, loadPinnedMessages]);
+  }, [session, deviceReady, selectedChatId, loadMessages, loadChats, loadPinnedMessages]);
 
   // Realtime updates for conversation membership.
   useEffect(() => {
-    if (!session) return;
+    if (!session || !deviceReady) return;
 
     const channel = supabase
       .channel(`rhythm-members-${session.user.id}`)
@@ -913,7 +1482,7 @@ export default function App() {
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [session, loadChats, loadSidebarCommunities]);
+  }, [session, deviceReady, loadChats, loadSidebarCommunities]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -933,6 +1502,13 @@ export default function App() {
             'username должен содержать 3–24 символа: латинские буквы, цифры или _',
           );
         }
+
+        const { data: usernameAvailable, error: usernameCheckError } = await supabase.rpc(
+          'is_username_available',
+          { p_username: cleanUsername },
+        );
+        if (usernameCheckError) throw usernameCheckError;
+        if (!usernameAvailable) throw new Error('username_taken');
 
         const { data, error } = await supabase.auth.signUp({
           email: authEmail.trim(),
@@ -955,8 +1531,14 @@ export default function App() {
         setAuthMessage('вход выполнен.');
       }
     } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : 'ошибка авторизации';
+      const lowerMessage = rawMessage.toLowerCase();
       setAuthMessage(
-        error instanceof Error ? error.message : 'ошибка авторизации',
+        lowerMessage.includes('username_taken')
+          ? 'этот username уже занят. выбери другой.'
+          : lowerMessage.includes('username_invalid')
+            ? 'username может содержать только латинские буквы, цифры и нижнее подчёркивание.'
+            : rawMessage,
       );
     } finally {
       setAuthBusy(false);
@@ -1559,7 +2141,7 @@ export default function App() {
 
   // Logout.
   async function handleLogout() {
-    const { error } = await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
     if (error) setNotice(error.message);
     else {
       setActivePage('chats');
@@ -1650,9 +2232,51 @@ export default function App() {
     );
   }
 
+  // A verified email code is required before the application unlocks on a new device.
+  if (session && !deviceReady) {
+    return (
+      <main className="auth-page device-auth-page">
+        <section className="auth-card device-auth-card">
+          <div className="brand">rhythm<span>.</span></div>
+          <div className="auth-label">ЗАЩИТА АККАУНТА</div>
+          <h1>{deviceBanned ? 'аккаунт заблокирован' : deviceChecking ? 'проверяем устройство' : 'подтверди новое устройство'}</h1>
+          <p className="auth-description">{deviceMessage || 'для продолжения нужен код из письма, привязанного к аккаунту.'}</p>
+          {!deviceBanned && deviceChallengeRequired ? (
+            <form className="auth-form" onSubmit={(event) => void verifyNewDevice(event)}>
+              <label>
+                код из письма
+                <input
+                  value={deviceCode}
+                  onChange={(event) => setDeviceCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="000000"
+                  maxLength={6}
+                  required
+                />
+              </label>
+              <button className="primary-button" disabled={deviceChecking || deviceCode.length !== 6}>
+                {deviceChecking ? 'проверяем...' : 'подтвердить устройство'}
+              </button>
+              <button type="button" className="device-resend-button" disabled={deviceChecking} onClick={() => void resendDeviceCode()}>
+                отправить код повторно
+              </button>
+            </form>
+          ) : !deviceBanned ? (
+            <button type="button" className="primary-button" disabled={deviceChecking} onClick={() => void resendDeviceCode()}>
+              {deviceChecking ? 'проверяем...' : 'повторить проверку'}
+            </button>
+          ) : null}
+          <button type="button" className="device-logout-button" onClick={() => void handleLogout()}>выйти из аккаунта</button>
+          {!deviceBanned && <div className="settings-hint">код действует 10 минут. после подтверждения устройство станет доверенным через 48 часов.</div>}
+        </section>
+      </main>
+    );
+  }
+
   // Main messenger.
   return (
-    <main className="app-shell">
+    <main className={`app-shell theme-${userSettings.theme} accent-${userSettings.accent_color}`} style={{ '--rhythm-message-font-size': `${userSettings.message_font_size}px`, '--rhythm-message-radius': `${userSettings.message_radius}px` } as CSSProperties}>
       <div
         className={`workspace ${activePage === 'profile' ? 'profile-open' : ''} ${activePage === 'community' ? 'community-open' : ''} ${mobileChatOpen ? 'mobile-chat' : ''}`}
       >
@@ -1749,7 +2373,7 @@ export default function App() {
                 title={`история @${story.author.username}`}
               >
                 <span className={`story-avatar-ring ${story.user_id === session.user.id ? 'own' : ''}`}>
-                  <Avatar profile={story.author} />
+                  <Avatar profile={story.author} online={onlineUserIds.includes(story.author.id)} />
                 </span>
                 <small>{story.user_id === session.user.id ? 'ты' : story.author.username}</small>
               </button>
@@ -1769,7 +2393,7 @@ export default function App() {
                       type="button"
                       onClick={() => void openDirectChat(profile)}
                     >
-                      <Avatar profile={profile} />
+                      <Avatar profile={profile} online={onlineUserIds.includes(profile.id)} />
                       <span className="person-text">
                         <strong>{displayName(profile)}</strong>
                         <small>@{profile.username}</small>
@@ -1801,7 +2425,7 @@ export default function App() {
                           setMobileChatOpen(true);
                         }}
                       >
-                        <Avatar profile={chat.partner} />
+                        <Avatar profile={chat.partner} online={onlineUserIds.includes(chat.partner.id)} />
                         <span className="chat-list-text">
                           <strong>{displayName(chat.partner)}</strong>
                           <small>
@@ -1879,7 +2503,7 @@ export default function App() {
           </div>
 
           <div className="sidebar-account">
-            <Avatar profile={myProfile} />
+            <Avatar profile={myProfile} online={onlineUserIds.includes(session.user.id)} />
             <div className="account-text">
               <strong>{displayName(myProfile)}</strong>
               <small>@{myProfile?.username ?? 'загрузка...'}</small>
@@ -1918,6 +2542,13 @@ export default function App() {
           ) : activePage === 'profile' ? (
             <div className="profile-view">
               <div className="profile-card">
+                <div className="settings-quick-nav" aria-label="разделы настроек">
+                  <button type="button" onClick={() => document.getElementById('settings-customization')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>◈ кастомизация</button>
+                  <button type="button" onClick={() => document.getElementById('settings-chats')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>▤ настройки чатов</button>
+                  <button type="button" onClick={() => document.getElementById('settings-privacy')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>◉ конфиденциальность</button>
+                  <button type="button" onClick={() => document.getElementById('settings-notifications')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>♢ уведомления</button>
+                  {['owner', 'admin', 'moderator'].includes(myRole) && <button type="button" onClick={() => document.getElementById('settings-admin')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>⌘ администрация</button>}
+                </div>
                 <div className="avatar-editor-preview">
                   {avatarPreview ? (
                     <img
@@ -1926,7 +2557,7 @@ export default function App() {
                       style={{ transform: `scale(${avatarZoom})` }}
                     />
                   ) : (
-                    <Avatar profile={myProfile} large />
+                    <Avatar profile={myProfile} large online={onlineUserIds.includes(session.user.id)} />
                   )}
                 </div>
 
@@ -2003,10 +2634,11 @@ export default function App() {
 
                 <div className="profile-editor">
                   <label>
-                    username
+                    <span className="settings-field-heading">username <button type="button" className="edit-pencil" aria-label="редактировать username" title="редактировать" onClick={() => document.getElementById('edit-username')?.focus()}>✎</button></span>
                     <div className="username-input">
                       <span>@</span>
                       <input
+                        id="edit-username"
                         value={editUsername}
                         onChange={(event) => setEditUsername(event.target.value)}
                         maxLength={24}
@@ -2029,8 +2661,9 @@ export default function App() {
 
                 <div className="profile-editor">
                   <label>
-                    display name
+                    <span className="settings-field-heading">display name <button type="button" className="edit-pencil" aria-label="редактировать display name" title="редактировать" onClick={() => document.getElementById('edit-display-name')?.focus()}>✎</button></span>
                     <input
+                      id="edit-display-name"
                       value={editDisplayName}
                       onChange={(event) => setEditDisplayName(event.target.value)}
                       maxLength={50}
@@ -2050,8 +2683,9 @@ export default function App() {
 
                 <div className="profile-editor">
                   <label>
-                    bio
+                    <span className="settings-field-heading">описание профиля <button type="button" className="edit-pencil" aria-label="редактировать описание профиля" title="редактировать" onClick={() => document.getElementById('edit-bio')?.focus()}>✎</button></span>
                     <textarea
+                      id="edit-bio"
                       className="bio-input"
                       value={editBio}
                       onChange={(event) => setEditBio(event.target.value)}
@@ -2070,6 +2704,173 @@ export default function App() {
                     сохранить bio
                   </button>
                 </div>
+
+                <div className="profile-divider" />
+                <section id="settings-customization" className="settings-section">
+                  <div className="settings-section-heading">
+                    <div><strong>кастомизация</strong><small>оформление rhythm</small></div>
+                    <span className="settings-section-icon">◈</span>
+                  </div>
+                  <label className="settings-control">
+                    <span>тема приложения</span>
+                    <select value={userSettings.theme} onChange={(event) => void saveUserSetting('theme', event.target.value as UserSettings['theme'])}>
+                      <option value="dark">тёмная</option>
+                      <option value="midnight">полночь</option>
+                      <option value="light">светлая</option>
+                    </select>
+                  </label>
+                  <label className="settings-control">
+                    <span>акцентный цвет</span>
+                    <select value={userSettings.accent_color} onChange={(event) => void saveUserSetting('accent_color', event.target.value as UserSettings['accent_color'])}>
+                      <option value="violet">фиолетовый</option><option value="blue">синий</option><option value="green">зелёный</option><option value="pink">розовый</option><option value="orange">оранжевый</option><option value="gray">серый</option>
+                    </select>
+                  </label>
+                </section>
+
+                <section id="settings-chats" className="settings-section">
+                  <div className="settings-section-heading">
+                    <div><strong>настройки чатов</strong><small>текст и форма сообщений</small></div>
+                    <span className="settings-section-icon">▤</span>
+                  </div>
+                  <label className="settings-range">
+                    <span>размер текста <b>{userSettings.message_font_size}px</b></span>
+                    <input type="range" min="11" max="20" step="1" value={userSettings.message_font_size} onChange={(event) => void saveUserSetting('message_font_size', Number(event.target.value))} />
+                  </label>
+                  <label className="settings-range">
+                    <span>скругление сообщений <b>{userSettings.message_radius}px</b></span>
+                    <input type="range" min="6" max="30" step="1" value={userSettings.message_radius} onChange={(event) => void saveUserSetting('message_radius', Number(event.target.value))} />
+                  </label>
+                  <div className="settings-message-preview" style={{ fontSize: `${userSettings.message_font_size}px`, borderRadius: `${userSettings.message_radius}px` }}>так будут выглядеть сообщения</div>
+                </section>
+
+                <section id="settings-privacy" className="settings-section">
+                  <div className="settings-section-heading">
+                    <div><strong>конфиденциальность</strong><small>контроль видимости аккаунта</small></div>
+                    <span className="settings-section-icon">◉</span>
+                  </div>
+                  <label className="settings-toggle">
+                    <span><strong>показывать статус «в сети»</strong><small>если выключено, другие не увидят твой онлайн</small></span>
+                    <input type="checkbox" checked={userSettings.show_online_status} onChange={(event) => void saveUserSetting('show_online_status', event.target.checked)} />
+                  </label>
+                  <div className="settings-hint">заблокированные пользователи управляются отдельно в разделе «личная блокировка» ниже.</div>
+                </section>
+
+                <section id="settings-notifications" className="settings-section">
+                  <div className="settings-section-heading">
+                    <div><strong>уведомления</strong><small>сообщения и звуковые сигналы</small></div>
+                    <span className="settings-section-icon">♢</span>
+                  </div>
+                  <label className="settings-toggle">
+                    <span><strong>уведомления</strong><small>показывать уведомления о новых сообщениях</small></span>
+                    <input type="checkbox" checked={userSettings.notifications_enabled} onChange={(event) => void saveUserSetting('notifications_enabled', event.target.checked)} />
+                  </label>
+                  <label className="settings-toggle">
+                    <span><strong>звук уведомлений</strong><small>проигрывать звук при новом сообщении</small></span>
+                    <input type="checkbox" checked={userSettings.notification_sound_enabled} disabled={!userSettings.notifications_enabled} onChange={(event) => void saveUserSetting('notification_sound_enabled', event.target.checked)} />
+                  </label>
+                  <button className="save-profile-button" type="button" onClick={() => void enableNotifications()} disabled={!userSettings.notifications_enabled}>разрешить системные уведомления браузера</button>
+                  <div className="settings-hint">системные уведомления приходят, пока сайт открыт и браузер разрешает уведомления. для push при закрытом браузере потребуется отдельная настройка.</div>
+                </section>
+
+                <section id="settings-devices" className="settings-section">
+                  <div className="settings-section-heading">
+                    <div><strong>авторизованные устройства</strong><small>управление сессиями аккаунта</small></div>
+                    <span className="settings-section-icon">▣</span>
+                  </div>
+                  <div className={`device-trust-status ${deviceIsTrusted ? 'trusted' : 'untrusted'}`}>
+                    {deviceIsTrusted
+                      ? 'это устройство доверенное. управление другими сессиями доступно.'
+                      : `это устройство пока недоверенное. управление станет доступно ${deviceTrustedAt ? `после ${new Date(deviceTrustedAt).toLocaleString('ru-RU')}` : 'через 48 часов после подтверждения'}.`}
+                  </div>
+                  <button type="button" className="save-profile-button" disabled={deviceListBusy} onClick={() => void refreshDeviceList()}>
+                    {deviceListBusy ? 'обновляем...' : 'обновить список устройств'}
+                  </button>
+                  <button type="button" className="chat-action-button delete" disabled={!deviceIsTrusted || deviceListBusy || deviceList.every((device) => device.is_current)} onClick={() => void revokeAllOtherDevices()}>
+                    отключить все остальные устройства
+                  </button>
+                  <div className="device-list">
+                    {deviceList.map((device) => (
+                      <div className="device-row" key={device.device_id}>
+                        <div className="device-row-icon">{device.platform.toLowerCase().includes('android') || device.platform.toLowerCase().includes('ios') ? '▯' : '▣'}</div>
+                        <div className="device-row-info">
+                          <strong>{device.device_name}{device.is_current ? ' · это устройство' : ''}</strong>
+                          <small>{device.platform}</small>
+                          <small>добавлено: {new Date(device.first_seen_at).toLocaleString('ru-RU')}</small>
+                          <small>последняя активность: {new Date(device.last_seen_at).toLocaleString('ru-RU')}</small>
+                        </div>
+                        <div className="device-row-side">
+                          <span className={device.is_trusted ? 'device-state trusted' : 'device-state untrusted'}>{device.is_trusted ? 'доверенное' : 'недоверенное'}</span>
+                          <button type="button" className="chat-action-button delete" disabled={!deviceIsTrusted || device.is_current || deviceListBusy} onClick={() => void revokeDevice(device.device_id)}>
+                            завершить
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {!deviceList.length && <div className="settings-hint">список пока пуст или ещё не обновлён.</div>}
+                  </div>
+                  <div className="settings-hint">новое устройство подтверждается кодом из почты. первые 48 часов оно не может завершать другие сессии или менять права доступа.</div>
+                </section>
+
+                {['owner', 'admin', 'moderator'].includes(myRole) && (
+                  <section id="settings-admin" className="settings-section admin-settings-section">
+                    <div className="settings-section-heading">
+                      <div><strong>администрирование rhythm</strong><small>твоя роль: {myRole}</small></div>
+                      <span className="settings-section-icon">⌘</span>
+                    </div>
+                    <div className="admin-user-search">
+                      <input
+                        value={adminLookupInput}
+                        onChange={(event) => setAdminLookupInput(event.target.value)}
+                        onKeyDown={(event) => { if (event.key === 'Enter') void findAdminTarget(); }}
+                        placeholder="найти по username"
+                        maxLength={25}
+                      />
+                      <button type="button" className="save-profile-button" disabled={adminBusy} onClick={() => void findAdminTarget()}>
+                        {adminBusy ? '...' : 'найти'}
+                      </button>
+                    </div>
+                    {adminTarget && (
+                      <div className="admin-target-card">
+                        <div className="admin-target-person">
+                          <Avatar profile={adminTarget} online={onlineUserIds.includes(adminTarget.id)} />
+                          <div className="account-text">
+                            <strong>{displayName(adminTarget)}</strong>
+                            <small>@{adminTarget.username} · {adminTarget.role}</small>
+                          </div>
+                        </div>
+                        <div className="admin-target-status">
+                          {adminTarget.is_banned ? `глобальный бан: ${adminTarget.ban_reason || 'причина не указана'}` : 'аккаунт не заблокирован'}
+                        </div>
+                        <button
+                          type="button"
+                          className="chat-action-button delete"
+                          disabled={adminBusy || !deviceIsTrusted || adminTarget.id === session.user.id || (myRole === 'moderator' && adminTarget.role !== 'user') || (myRole === 'admin' && !['user', 'moderator'].includes(adminTarget.role))}
+                          onClick={() => void toggleAdminBan()}
+                        >
+                          {adminTarget.is_banned ? 'снять глобальный бан' : 'глобально заблокировать'}
+                        </button>
+                        {myRole === 'owner' && adminTarget.id !== session.user.id && (
+                          <>
+                            <label className="settings-control">
+                              <span>роль пользователя</span>
+                              <select value={adminTargetRole} disabled={!deviceIsTrusted} onChange={(event) => setAdminTargetRole(event.target.value)}>
+                                <option value="user">пользователь</option>
+                                <option value="moderator">модератор</option>
+                                <option value="admin">администратор</option>
+                              </select>
+                            </label>
+                            <button type="button" className="save-profile-button" disabled={adminBusy || !deviceIsTrusted || adminTargetRole === adminTarget.role} onClick={() => void setAdminTargetRoleAction()}>
+                              сохранить роль
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    <div className="settings-hint">назначать администраторов может только владелец. бан, смена ролей и управление устройствами доступны только с доверенного устройства после 48 часов. важные действия проверяются на сервере и записываются в журнал.</div>
+                  </section>
+                )}
+
+                {settingsBusy && <div className="profile-loading">сохраняем настройки...</div>}
 
                 {profileBusy && (
                   <div className="profile-loading">сохраняем изменения...</div>
@@ -2140,20 +2941,42 @@ export default function App() {
                 >
                   ←
                 </button>
-                <Avatar profile={selectedChat.partner} />
+                <Avatar profile={selectedChat.partner} online={onlineUserIds.includes(selectedChat.partner.id)} />
                 <div className="chat-header-info">
                   <strong>{displayName(selectedChat.partner)}</strong>
                   <span>@{selectedChat.partner.username}</span>
                 </div>
-                <div className={`chat-header-status ${onlineUserIds.includes(selectedChat.partner.id) ? 'is-online' : 'is-offline'}`}>
-                  <span />{onlineUserIds.includes(selectedChat.partner.id) ? 'в сети' : 'не в сети'}
-                </div>
+                <div id="rhythm-call-actions" className="chat-call-actions" aria-label="звонки" />
+                {onlineUserIds.includes(selectedChat.partner.id) && (
+                  <div className="chat-header-status is-online"><span />в сети</div>
+                )}
                 <div className="chat-header-actions">
+                  <input
+                    ref={wallpaperInputRef}
+                    className="visually-hidden"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/avif"
+                    onChange={(event) => void uploadChatWallpaper(event.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    className="chat-action-button wallpaper-action"
+                    disabled={wallpaperBusy}
+                    onClick={() => wallpaperInputRef.current?.click()}
+                    title="установить обои только для этого собеседника"
+                  >
+                    {wallpaperBusy ? '...' : 'обои'}
+                  </button>
+                  {chatWallpaper?.wallpaper_path && (
+                    <button type="button" className="chat-action-button" disabled={wallpaperBusy} onClick={() => void resetChatWallpaper()}>
+                      сбросить обои
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`chat-action-button notification-action ${notificationPermission === 'granted' ? 'enabled' : ''}`}
                     onClick={() => {
-                      if (notificationPermission === 'granted') setNotificationSoundEnabled((value) => !value);
+                      if (notificationPermission === 'granted') void saveUserSetting('notification_sound_enabled', !notificationSoundEnabled);
                       else void enableNotifications();
                     }}
                     title={notificationPermission === 'granted' ? `системные уведомления включены; звук ${notificationSoundEnabled ? 'включён' : 'выключен'}` : 'разрешить системные уведомления'}
@@ -2206,12 +3029,19 @@ export default function App() {
                 </div>
               )}
 
-              <div className="messages-area">
+              <div
+                className={`messages-area ${chatWallpaper?.imageUrl ? 'has-chat-wallpaper' : ''}`}
+                style={chatWallpaper?.imageUrl ? ({
+                  '--chat-wallpaper-image': `url("${chatWallpaper.imageUrl}")`,
+                  '--chat-wallpaper-dim': `${chatWallpaper.wallpaper_dim ?? 25}%`,
+                  '--chat-wallpaper-blur': `${chatWallpaper.wallpaper_blur ?? 0}px`,
+                } as CSSProperties) : undefined}
+              >
                 {loadingMessages && messages.length === 0 ? (
                   <div className="message-placeholder">загружаем сообщения...</div>
                 ) : messages.length === 0 ? (
                   <div className="first-message">
-                    <Avatar profile={selectedChat.partner} large />
+                    <Avatar profile={selectedChat.partner} large online={onlineUserIds.includes(selectedChat.partner.id)} />
                     <h2>{displayName(selectedChat.partner)}</h2>
                     <p>
                       это начало вашей переписки.
@@ -2440,7 +3270,7 @@ export default function App() {
         }}>
           <section className="story-viewer" role="dialog" aria-modal="true" aria-label="просмотр истории">
             <header className="story-viewer-header">
-              <Avatar profile={storyViewer.author} />
+              <Avatar profile={storyViewer.author} online={onlineUserIds.includes(storyViewer.author.id)} />
               <div>
                 <strong>{displayName(storyViewer.author)}</strong>
                 <small>@{storyViewer.author.username} · до {new Date(storyViewer.expires_at).toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>
@@ -2972,12 +3802,17 @@ export function CallCenter({
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [callError, setCallError] = useState('');
   const [callBusy, setCallBusy] = useState(false);
+  const [callLauncherHost, setCallLauncherHost] = useState<HTMLElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const activeCallRef = useRef<ActiveCall | null>(null);
   const incomingRef = useRef<IncomingCall | null>(null);
   const iceQueueRef = useRef<RTCIceCandidateInit[]>([]);
   const signalHandlerRef = useRef<(signal: CallSignal) => Promise<void>>(async () => undefined);
+
+  useEffect(() => {
+    setCallLauncherHost(typeof document === 'undefined' ? null : document.getElementById('rhythm-call-actions'));
+  }, [canCall, conversationId, activeCall, incoming]);
 
   useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
   useEffect(() => { incomingRef.current = incoming; }, [incoming]);
@@ -3324,15 +4159,16 @@ export function CallCenter({
 
   return (
     <>
-      {canCall && !activeCall && !incoming && (
+      {canCall && !activeCall && !incoming && callLauncherHost && createPortal(
         <div className="call-launcher">
           <button type="button" aria-label="аудиозвонок" title="аудиозвонок" disabled={callBusy} onClick={() => void startCall('audio')}>
-            {callBusy ? '…' : '📞'}
+            {callBusy ? '…' : '☎'}
           </button>
           <button type="button" aria-label="видеозвонок" title="видеозвонок" disabled={callBusy} onClick={() => void startCall('video')}>
-            🎥
+            ◉
           </button>
-        </div>
+        </div>,
+        callLauncherHost,
       )}
 
       {callError && (
