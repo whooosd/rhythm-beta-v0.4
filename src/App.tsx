@@ -469,7 +469,7 @@ export default function App() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
   const [lastSeenByUser, setLastSeenByUser] = useState<Record<string, string>>({});
-  const [notificationPermission, setNotificationPermission] = useState<string>(
+  const [, setNotificationPermission] = useState<string>(
     typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
   );
   const [notificationSoundEnabled, setNotificationSoundEnabled] = useState(true);
