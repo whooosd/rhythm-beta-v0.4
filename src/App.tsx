@@ -255,6 +255,27 @@ function formatTime(value?: string | null) {
   }).format(date);
 }
 
+function formatLastSeen(value?: string | null) {
+  if (!value) return 'не в сети';
+  const timestamp = new Date(value).getTime();
+  if (!Number.isFinite(timestamp)) return 'не в сети';
+  const elapsed = Math.max(0, Date.now() - timestamp);
+  if (elapsed < 60_000) return 'был(а) только что';
+  if (elapsed < 60 * 60_000) return `был(а) ${Math.floor(elapsed / 60_000)} мин. назад`;
+
+  const seen = new Date(timestamp);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  const sameDay = (left: Date, right: Date) =>
+    left.getFullYear() === right.getFullYear()
+    && left.getMonth() === right.getMonth()
+    && left.getDate() === right.getDate();
+  if (sameDay(seen, today)) return `был(а) сегодня в ${formatTime(value)}`;
+  if (sameDay(seen, yesterday)) return `был(а) вчера в ${formatTime(value)}`;
+  return `был(а) ${seen.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })} в ${formatTime(value)}`;
+}
+
 function avatarSource(value?: string | null) {
   if (!value) return undefined;
   if (/^https?:\/\//i.test(value)) return value;
@@ -447,6 +468,7 @@ export default function App() {
   const [loadingChats, setLoadingChats] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
+  const [lastSeenByUser, setLastSeenByUser] = useState<Record<string, string>>({});
   const [notificationPermission, setNotificationPermission] = useState<string>(
     typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
   );
@@ -491,6 +513,7 @@ export default function App() {
   const [sidebarChannels, setSidebarChannels] = useState<ChannelSummary[]>([]);
   const [showAddChatMenu, setShowAddChatMenu] = useState(false);
   const [showQuickMenu, setShowQuickMenu] = useState(false);
+  const [showChatActionsMenu, setShowChatActionsMenu] = useState(false);
   const [communityTarget, setCommunityTarget] = useState<CommunityTarget>({ section: 'groups' });
 
   // Personal blocks (never a platform-wide ban).
@@ -512,6 +535,9 @@ export default function App() {
 
   const selectedChat =
     chats.find((chat) => chat.id === selectedChatId) ?? null;
+  useEffect(() => {
+    setShowChatActionsMenu(false);
+  }, [selectedChatId, activePage]);
   const directChatIdsKey = chats.map((chat) => chat.id).join('|');
   const selectedChatBlocked = Boolean(
     selectedChat && blockedUserIds.includes(selectedChat.partner.id),
@@ -1850,6 +1876,74 @@ export default function App() {
     };
   }, [session, deviceReady, userSettings.show_online_status]);
 
+  // Persist a privacy-aware last-seen timestamp. Live online state still comes
+  // from Realtime Presence; this row supplies the last-seen label after logout.
+  useEffect(() => {
+    if (!session || !deviceReady) return;
+    const touchPresence = async (force = false) => {
+      if (!force && document.visibilityState !== 'visible') return;
+      const { error } = await supabase.from('user_presence').upsert({
+        user_id: session.user.id,
+        last_seen_at: new Date().toISOString(),
+        show_online_status: userSettings.show_online_status,
+      }, { onConflict: 'user_id' });
+      if (error) console.warn('presence heartbeat:', error.message);
+    };
+    void touchPresence();
+    const interval = window.setInterval(() => { void touchPresence(); }, 45_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void touchPresence();
+      else void touchPresence(true);
+    };
+    const onPageHide = () => { void touchPresence(true); };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [session?.user.id, deviceReady, userSettings.show_online_status]);
+
+  // Load last-seen only for the open chat or currently viewed public profile.
+  // RLS hides this timestamp when the other user disables online visibility.
+  const lastSeenTargetsKey = [selectedChat?.partner?.id, viewedProfile?.id]
+    .filter((value): value is string => Boolean(value))
+    .filter((value, index, values) => values.indexOf(value) === index)
+    .sort()
+    .join('|');
+  useEffect(() => {
+    if (!session || !deviceReady || !lastSeenTargetsKey) return;
+    let active = true;
+    const ids = lastSeenTargetsKey.split('|');
+    const loadLastSeen = async () => {
+      const { data, error } = await supabase.from('user_presence')
+        .select('user_id, last_seen_at')
+        .in('user_id', ids);
+      if (!active) return;
+      if (error) {
+        console.warn('last-seen lookup:', error.message);
+        return;
+      }
+      const visible = new Map((data ?? []).map((row) => [row.user_id, row.last_seen_at]));
+      setLastSeenByUser((current) => {
+        const next = { ...current };
+        for (const id of ids) {
+          const value = visible.get(id);
+          if (value) next[id] = value;
+          else delete next[id];
+        }
+        return next;
+      });
+    };
+    void loadLastSeen();
+    const interval = window.setInterval(() => { void loadLastSeen(); }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [session?.user.id, deviceReady, lastSeenTargetsKey]);
+
   // Listen for incoming messages in every conversation visible to this account.
   useEffect(() => {
     if (!session || !deviceReady) return;
@@ -2230,6 +2324,13 @@ export default function App() {
       if (searchRequestRef.current === effectRequestId) searchRequestRef.current += 1;
     };
   }, [activePage, searchTerm, searchUsers]);
+
+  async function toggleChatNotifications() {
+    const nextEnabled = !userSettings.notifications_enabled;
+    if (nextEnabled) await enableNotifications();
+    await saveUserSetting('notifications_enabled', nextEnabled);
+    setShowChatActionsMenu(false);
+  }
 
   function openPublicProfile(profile: Profile) {
     setViewedProfile(profile);
@@ -3790,28 +3891,51 @@ export default function App() {
                 <button
                   className="mobile-back"
                   type="button"
-                  onClick={() => setMobileChatOpen(false)}
+                  onClick={() => { setShowChatActionsMenu(false); setMobileChatOpen(false); }}
                   aria-label="назад к чатам"
                 >
                   ←
                 </button>
                 <button
-                  className="chat-profile-trigger"
+                  className="chat-avatar-trigger"
                   type="button"
                   onClick={() => openPublicProfile(selectedChat.partner)}
                   aria-label={`открыть профиль ${displayName(selectedChat.partner)}`}
+                  title={`профиль ${displayName(selectedChat.partner)}`}
                 >
                   <Avatar profile={selectedChat.partner} online={onlineUserIds.includes(selectedChat.partner.id)} />
-                  <span className="chat-header-info">
-                    <strong>{displayName(selectedChat.partner)}</strong>
-                    <span>@{selectedChat.partner.username}</span>
-                  </span>
                 </button>
-                <div id="rhythm-call-actions" className="chat-call-actions" aria-label="звонки" />
-                {onlineUserIds.includes(selectedChat.partner.id) && (
-                  <div className="chat-header-status is-online"><span />в сети</div>
-                )}
-                <div className="chat-header-actions">
+                <div className="chat-header-info">
+                  <strong>{displayName(selectedChat.partner)}</strong>
+                  <span className={`chat-presence-line ${typingConversations[selectedChat.id] ? 'typing' : onlineUserIds.includes(selectedChat.partner.id) ? 'online' : 'offline'}`}>
+                    {typingConversations[selectedChat.id]
+                      ? 'печатает...'
+                      : onlineUserIds.includes(selectedChat.partner.id)
+                        ? 'в сети'
+                        : formatLastSeen(lastSeenByUser[selectedChat.partner.id])}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={`chat-actions-trigger ${showChatActionsMenu ? 'active' : ''}`}
+                  onClick={() => setShowChatActionsMenu((value) => !value)}
+                  aria-label={showChatActionsMenu ? 'закрыть действия чата' : 'действия чата'}
+                  aria-expanded={showChatActionsMenu}
+                  aria-haspopup="menu"
+                  title="действия чата"
+                >
+                  ⋯
+                </button>
+                <button
+                  type="button"
+                  className="chat-actions-scrim"
+                  hidden={!showChatActionsMenu}
+                  aria-label="закрыть меню действий чата"
+                  onClick={() => setShowChatActionsMenu(false)}
+                />
+                <div className="chat-actions-menu" role="menu" aria-label="действия чата" hidden={!showChatActionsMenu}>
+                  <div id="rhythm-call-actions" className="chat-call-actions" aria-label="звонки" />
+                  <div className="chat-actions-divider" />
                   <input
                     ref={wallpaperInputRef}
                     className="visually-hidden"
@@ -3821,44 +3945,55 @@ export default function App() {
                   />
                   <button
                     type="button"
-                    className="chat-action-button wallpaper-action"
+                    role="menuitem"
+                    className="chat-menu-item"
                     disabled={wallpaperBusy}
-                    onClick={() => wallpaperInputRef.current?.click()}
-                    title="установить обои только для этого собеседника"
+                    onClick={() => {
+                      setShowChatActionsMenu(false);
+                      wallpaperInputRef.current?.click();
+                    }}
                   >
-                    {wallpaperBusy ? '...' : 'обои'}
+                    <span>▧</span><strong>{wallpaperBusy ? 'сохраняем обои...' : 'сменить обои'}</strong>
                   </button>
                   {chatWallpaper?.wallpaper_path && (
-                    <button type="button" className="chat-action-button" disabled={wallpaperBusy} onClick={() => void resetChatWallpaper()}>
-                      сбросить обои
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="chat-menu-item"
+                      disabled={wallpaperBusy}
+                      onClick={() => { setShowChatActionsMenu(false); void resetChatWallpaper(); }}
+                    >
+                      <span>↺</span><strong>сбросить обои</strong>
                     </button>
                   )}
                   <button
                     type="button"
-                    className={`chat-action-button notification-action ${notificationPermission === 'granted' ? 'enabled' : ''}`}
-                    onClick={() => {
-                      if (notificationPermission === 'granted') void saveUserSetting('notification_sound_enabled', !notificationSoundEnabled);
-                      else void enableNotifications();
-                    }}
-                    title={notificationPermission === 'granted' ? `системные уведомления включены; звук ${notificationSoundEnabled ? 'включён' : 'выключен'}` : 'разрешить системные уведомления'}
+                    role="menuitem"
+                    className="chat-menu-item"
+                    onClick={() => void toggleChatNotifications()}
                   >
-                    {notificationPermission === 'granted' ? (notificationSoundEnabled ? 'уведомления: вкл.' : 'звук: выкл.') : 'включить уведомления'}
+                    <span>{userSettings.notifications_enabled ? '◉' : '○'}</span>
+                    <strong>{userSettings.notifications_enabled ? 'выключить уведомления' : 'включить уведомления'}</strong>
                   </button>
                   <button
                     type="button"
-                    className={`chat-action-button ${selectedChatBlocked ? 'unblock' : 'block'}`}
+                    role="menuitem"
+                    className={`chat-menu-item ${selectedChatBlocked ? 'unblock' : 'block'}`}
                     disabled={privacyBusy}
-                    onClick={() => void toggleSelectedUserBlock()}
+                    onClick={() => { setShowChatActionsMenu(false); void toggleSelectedUserBlock(); }}
                   >
-                    {privacyBusy ? '...' : selectedChatBlocked ? 'разблокировать' : 'заблокировать'}
+                    <span>{selectedChatBlocked ? '♧' : '⊘'}</span>
+                    <strong>{privacyBusy ? '...' : selectedChatBlocked ? 'разблокировать пользователя' : 'заблокировать пользователя'}</strong>
                   </button>
+                  <div className="chat-actions-divider" />
                   <button
                     type="button"
-                    className="chat-action-button delete"
+                    role="menuitem"
+                    className="chat-menu-item danger"
                     disabled={chatActionBusy}
-                    onClick={() => void deleteSelectedChat()}
+                    onClick={() => { setShowChatActionsMenu(false); void deleteSelectedChat(); }}
                   >
-                    {chatActionBusy ? '...' : 'удалить чат'}
+                    <span>⌫</span><strong>{chatActionBusy ? 'удаляем...' : 'удалить чат'}</strong>
                   </button>
                 </div>
               </header>
@@ -4074,6 +4209,7 @@ export default function App() {
         peerId={selectedChat?.partner?.id ?? null}
         peerName={selectedChat ? displayName(selectedChat.partner) : 'собеседник'}
         canCall={activePage === 'chats' && Boolean(selectedChat) && !selectedChatBlocked}
+        onCallStart={() => setShowChatActionsMenu(false)}
       />
 
       <nav className="liquid-nav" aria-label="основное меню">
@@ -4130,7 +4266,9 @@ export default function App() {
               <h2>{displayName(viewedProfile)}</h2>
               <span className="public-profile-username">@{viewedProfile.username}</span>
               <span className={`public-profile-presence ${onlineUserIds.includes(viewedProfile.id) ? 'online' : ''}`}>
-                <i />{onlineUserIds.includes(viewedProfile.id) ? 'в сети' : 'не в сети'}
+                <i />{onlineUserIds.includes(viewedProfile.id)
+                  ? 'в сети'
+                  : formatLastSeen(lastSeenByUser[viewedProfile.id])}
               </span>
             </div>
             <div className="public-profile-bio">
@@ -4833,12 +4971,14 @@ export function CallCenter({
   peerId,
   peerName,
   canCall,
+  onCallStart,
 }: {
   userId: string;
   conversationId?: string | null;
   peerId?: string | null;
   peerName?: string;
   canCall: boolean;
+  onCallStart?: () => void;
 }) {
   const [incoming, setIncoming] = useState<IncomingCall | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCall | null>(null);
@@ -5086,6 +5226,7 @@ export function CallCenter({
 
   async function startCall(type: 'audio' | 'video') {
     if (!conversationId || !peerId || !canCall || callBusy) return;
+    onCallStart?.();
     setCallBusy(true);
     setCallError('');
     let createdCallId: string | null = null;
@@ -5206,10 +5347,10 @@ export function CallCenter({
       {canCall && !activeCall && !incoming && callLauncherHost && createPortal(
         <div className="call-launcher">
           <button type="button" aria-label="аудиозвонок" title="аудиозвонок" disabled={callBusy} onClick={() => void startCall('audio')}>
-            {callBusy ? '…' : '☎'}
+            <span>☎</span><strong>аудиозвонок</strong>
           </button>
           <button type="button" aria-label="видеозвонок" title="видеозвонок" disabled={callBusy} onClick={() => void startCall('video')}>
-            ◉
+            <span>◉</span><strong>видеозвонок</strong>
           </button>
         </div>,
         callLauncherHost,
