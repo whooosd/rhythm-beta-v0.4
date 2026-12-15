@@ -367,6 +367,8 @@ export default function App() {
   const [searchTerm, setSearchTerm] = useState('');
   const [searchResults, setSearchResults] = useState<Profile[]>([]);
   const [searchBusy, setSearchBusy] = useState(false);
+  const searchRequestRef = useRef(0);
+  const [viewedProfile, setViewedProfile] = useState<Profile | null>(null);
 
   // Navigation and notices
   const [activePage, setActivePage] = useState<Page>('chats');
@@ -377,6 +379,7 @@ export default function App() {
   const [sidebarGroups, setSidebarGroups] = useState<GroupSummary[]>([]);
   const [sidebarChannels, setSidebarChannels] = useState<ChannelSummary[]>([]);
   const [showAddChatMenu, setShowAddChatMenu] = useState(false);
+  const [showQuickMenu, setShowQuickMenu] = useState(false);
   const [communityTarget, setCommunityTarget] = useState<CommunityTarget>({ section: 'groups' });
 
   // Personal blocks (never a platform-wide ban).
@@ -1829,11 +1832,13 @@ export default function App() {
   }
 
   // Search users by username.
-  async function searchUsers() {
-    const term = searchTerm.trim().replace(/^@/, '').toLowerCase();
+  const searchUsers = useCallback(async () => {
+    const requestId = ++searchRequestRef.current;
+    const term = searchTerm.trim().replace(/^@/, '').toLowerCase().replace(/[^a-z0-9_]/g, '');
 
-    if (!term || !session) {
+    if (term.length < 2 || !session) {
       setSearchResults([]);
+      setSearchBusy(false);
       return;
     }
 
@@ -1849,17 +1854,51 @@ export default function App() {
         .limit(15);
 
       if (error) throw error;
-      setSearchResults((data ?? []) as Profile[]);
+      if (requestId === searchRequestRef.current) setSearchResults((data ?? []) as Profile[]);
     } catch (error) {
-      setSearchResults([]);
-      setNotice(
-        error instanceof Error
-          ? `ошибка поиска: ${error.message}`
-          : 'не удалось выполнить поиск',
-      );
+      if (requestId === searchRequestRef.current) {
+        setSearchResults([]);
+        setNotice(
+          error instanceof Error
+            ? `ошибка поиска: ${error.message}`
+            : 'не удалось выполнить поиск',
+        );
+      }
     } finally {
-      setSearchBusy(false);
+      if (requestId === searchRequestRef.current) setSearchBusy(false);
     }
+  }, [searchTerm, session?.user.id]);
+
+  // Search updates while typing, so mobile users do not have to rely on Enter.
+  useEffect(() => {
+    const effectRequestId = ++searchRequestRef.current;
+    if (activePage !== 'search') return;
+
+    const normalizedTerm = searchTerm.trim().replace(/^@/, '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+    if (normalizedTerm.length < 2) {
+      setSearchResults([]);
+      setSearchBusy(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void searchUsers();
+    }, 320);
+    return () => {
+      window.clearTimeout(timer);
+      if (searchRequestRef.current === effectRequestId) searchRequestRef.current += 1;
+    };
+  }, [activePage, searchTerm, searchUsers]);
+
+  function openPublicProfile(profile: Profile) {
+    setViewedProfile(profile);
+  }
+
+  function navigateFromQuickMenu(page: Page) {
+    setActivePage(page);
+    setMobileChatOpen(false);
+    setShowQuickMenu(false);
+    if (page === 'profile') setProfileMessage('');
   }
 
   // Create or open a direct conversation.
@@ -2594,7 +2633,7 @@ export default function App() {
         <aside className="sidebar">
           <div className="sidebar-header">
             <div className="brand">rhythm<span>.</span></div>
-            <button type="button" className="mobile-profile-trigger" onClick={() => { setActivePage('profile'); setMobileChatOpen(false); }} aria-label="открыть профиль">
+            <button type="button" className="mobile-profile-trigger" onClick={() => navigateFromQuickMenu('profile')} aria-label="открыть профиль" title="мой профиль">
               <Avatar profile={myProfile} online={onlineUserIds.includes(session.user.id)} />
             </button>
           </div>
@@ -2708,25 +2747,35 @@ export default function App() {
                   <div className="empty-list">ищем пользователей...</div>
                 ) : searchResults.length > 0 ? (
                   searchResults.map((profile) => (
-                    <button
-                      className="search-result"
-                      key={profile.id}
-                      type="button"
-                      onClick={() => void openDirectChat(profile)}
-                    >
-                      <Avatar profile={profile} online={onlineUserIds.includes(profile.id)} />
-                      <span className="person-text">
-                        <strong>{displayName(profile)}</strong>
-                        <small>@{profile.username}</small>
-                      </span>
-                      <span className="person-add">+</span>
-                    </button>
+                    <div className="search-result" key={profile.id}>
+                      <button
+                        className="search-profile-hit"
+                        type="button"
+                        onClick={() => openPublicProfile(profile)}
+                        aria-label={`открыть профиль ${displayName(profile)}`}
+                      >
+                        <Avatar profile={profile} online={onlineUserIds.includes(profile.id)} />
+                        <span className="person-text">
+                          <strong>{displayName(profile)}</strong>
+                          <small>@{profile.username}</small>
+                        </span>
+                      </button>
+                      <button
+                        className="search-message-button"
+                        type="button"
+                        onClick={() => void openDirectChat(profile)}
+                        aria-label={`написать ${displayName(profile)}`}
+                        title="открыть личный чат"
+                      >
+                        <span className="person-add">↗</span>
+                      </button>
+                    </div>
                   ))
                 ) : (
                   <div className="empty-list">
                     <div className="empty-icon">⌕</div>
                     <strong>найди собеседника</strong>
-                    <span>введи username выше и нажми enter для поиска</span>
+                    <span>начни вводить username. результаты появятся здесь</span>
                   </div>
                 )}
               </div>
@@ -2824,23 +2873,38 @@ export default function App() {
           </div>
 
           <div className="sidebar-account">
-            <Avatar profile={myProfile} online={onlineUserIds.includes(session.user.id)} />
+            <button
+              type="button"
+              className="sidebar-account-avatar"
+              onClick={() => navigateFromQuickMenu('profile')}
+              aria-label="открыть мой профиль"
+              title="мой профиль"
+            >
+              <Avatar profile={myProfile} online={onlineUserIds.includes(session.user.id)} />
+            </button>
             <div className="account-text">
               <strong>{displayName(myProfile)}</strong>
               <small>@{myProfile?.username ?? 'загрузка...'}</small>
             </div>
             <button
-              className="account-menu"
+              className={`account-menu ${showQuickMenu ? 'active' : ''}`}
               type="button"
-              onClick={() => {
-                setActivePage('profile');
-                setMobileChatOpen(false);
-                setProfileMessage('');
-              }}
-              aria-label="открыть профиль"
+              onClick={() => setShowQuickMenu((value) => !value)}
+              aria-label="открыть меню"
+              aria-expanded={showQuickMenu}
             >
-              ···
+              ⋯
             </button>
+            {showQuickMenu && (
+              <div className="account-quick-menu" role="menu" aria-label="быстрое меню">
+                <button type="button" role="menuitem" onClick={() => navigateFromQuickMenu('chats')}><span>▤</span>чаты</button>
+                <button type="button" role="menuitem" onClick={() => navigateFromQuickMenu('search')}><span>⌕</span>поиск</button>
+                <button type="button" role="menuitem" onClick={() => navigateFromQuickMenu('community')}><span>◈</span>группы и каналы</button>
+                <button type="button" role="menuitem" onClick={() => navigateFromQuickMenu('settings')}><span>⚙</span>настройки</button>
+                <div className="quick-menu-divider" />
+                <button type="button" role="menuitem" className="quick-menu-logout" onClick={() => { setShowQuickMenu(false); void handleLogout(); }}><span>↪</span>выйти из аккаунта</button>
+              </div>
+            )}
           </div>
         </aside>
 
@@ -3367,9 +3431,9 @@ export default function App() {
               <div className="welcome-orb">⌕</div>
               <h1>найди своих людей</h1>
               <p>
-                введи username собеседника в строку поиска слева.
+                начни вводить username в строку поиска.
                 <br />
-                нажми на найденный профиль, чтобы открыть чат.
+                открой профиль пользователя или сразу начни переписку.
               </p>
             </div>
           ) : selectedChat ? (
@@ -3383,11 +3447,18 @@ export default function App() {
                 >
                   ←
                 </button>
-                <Avatar profile={selectedChat.partner} online={onlineUserIds.includes(selectedChat.partner.id)} />
-                <div className="chat-header-info">
-                  <strong>{displayName(selectedChat.partner)}</strong>
-                  <span>@{selectedChat.partner.username}</span>
-                </div>
+                <button
+                  className="chat-profile-trigger"
+                  type="button"
+                  onClick={() => openPublicProfile(selectedChat.partner)}
+                  aria-label={`открыть профиль ${displayName(selectedChat.partner)}`}
+                >
+                  <Avatar profile={selectedChat.partner} online={onlineUserIds.includes(selectedChat.partner.id)} />
+                  <span className="chat-header-info">
+                    <strong>{displayName(selectedChat.partner)}</strong>
+                    <span>@{selectedChat.partner.username}</span>
+                  </span>
+                </button>
                 <div id="rhythm-call-actions" className="chat-call-actions" aria-label="звонки" />
                 {onlineUserIds.includes(selectedChat.partner.id) && (
                   <div className="chat-header-status is-online"><span />в сети</div>
@@ -3646,50 +3717,81 @@ export default function App() {
         canCall={activePage === 'chats' && Boolean(selectedChat) && !selectedChatBlocked}
       />
 
-      <nav className="liquid-nav" aria-label="основная навигация">
+      <nav className="liquid-nav" aria-label="основное меню">
+        {showQuickMenu && (
+          <>
+            <button
+              type="button"
+              className="quick-menu-scrim"
+              aria-label="закрыть меню"
+              onClick={() => setShowQuickMenu(false)}
+            />
+            <div className="mobile-quick-menu" role="menu" aria-label="разделы rhythm">
+              <button type="button" role="menuitem" className={activePage === 'chats' ? 'active' : ''} onClick={() => navigateFromQuickMenu('chats')}><span>▤</span><strong>чаты</strong></button>
+              <button type="button" role="menuitem" className={activePage === 'search' ? 'active' : ''} onClick={() => navigateFromQuickMenu('search')}><span>⌕</span><strong>поиск</strong></button>
+              <button type="button" role="menuitem" className={activePage === 'community' ? 'active' : ''} onClick={() => navigateFromQuickMenu('community')}><span>◈</span><strong>группы и каналы</strong></button>
+              <button type="button" role="menuitem" className={activePage === 'settings' ? 'active' : ''} onClick={() => navigateFromQuickMenu('settings')}><span>⚙</span><strong>настройки</strong></button>
+              <div className="quick-menu-divider" />
+              <button type="button" role="menuitem" className="quick-menu-logout" onClick={() => { setShowQuickMenu(false); void handleLogout(); }}><span>↪</span><strong>выйти из аккаунта</strong></button>
+            </div>
+          </>
+        )}
         <button
-          className={activePage === 'chats' ? 'active' : ''}
           type="button"
-          onClick={() => {
-            setActivePage('chats');
-            setMobileChatOpen(false);
-          }}
+          className={`mobile-more-trigger ${showQuickMenu ? 'active' : ''}`}
+          onClick={() => setShowQuickMenu((value) => !value)}
+          aria-label={showQuickMenu ? 'закрыть меню' : 'открыть меню'}
+          aria-expanded={showQuickMenu}
+          aria-haspopup="menu"
+          title="меню"
         >
-          <span className="nav-symbol">▤</span>
-          <span>чаты</span>
-        </button>
-        <button
-          className={activePage === 'search' ? 'active' : ''}
-          type="button"
-          onClick={() => {
-            setActivePage('search');
-            setMobileChatOpen(false);
-          }}
-        >
-          <span className="nav-symbol">⌕</span>
-          <span>поиск</span>
-        </button>
-        <button
-          className={activePage === 'profile' ? 'active' : ''}
-          type="button"
-          onClick={() => {
-            setActivePage('profile');
-            setMobileChatOpen(false);
-            setProfileMessage('');
-          }}
-        >
-          <span className="nav-symbol">◉</span>
-          <span>профиль</span>
-        </button>
-        <button
-          className={activePage === 'settings' ? 'active' : ''}
-          type="button"
-          onClick={() => { setActivePage('settings'); setMobileChatOpen(false); }}
-        >
-          <span className="nav-symbol">⚙</span>
-          <span>настройки</span>
+          <span aria-hidden="true">···</span>
         </button>
       </nav>
+
+      {viewedProfile && (
+        <div
+          className="public-profile-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setViewedProfile(null);
+          }}
+        >
+          <section className="public-profile-modal" role="dialog" aria-modal="true" aria-label={`профиль ${displayName(viewedProfile)}`}>
+            <button
+              className="public-profile-close"
+              type="button"
+              onClick={() => setViewedProfile(null)}
+              aria-label="закрыть профиль"
+            >
+              ×
+            </button>
+            <div className="public-profile-identity">
+              <Avatar profile={viewedProfile} large online={onlineUserIds.includes(viewedProfile.id)} />
+              <h2>{displayName(viewedProfile)}</h2>
+              <span className="public-profile-username">@{viewedProfile.username}</span>
+              <span className={`public-profile-presence ${onlineUserIds.includes(viewedProfile.id) ? 'online' : ''}`}>
+                <i />{onlineUserIds.includes(viewedProfile.id) ? 'в сети' : 'не в сети'}
+              </span>
+            </div>
+            <div className="public-profile-bio">
+              <span>о себе</span>
+              <p>{viewedProfile.bio?.trim() || 'описание пока не добавлено'}</p>
+            </div>
+            <button
+              className="public-profile-message"
+              type="button"
+              onClick={() => {
+                const target = viewedProfile;
+                setViewedProfile(null);
+                void openDirectChat(target);
+              }}
+            >
+              написать сообщение
+            </button>
+          </section>
+        </div>
+      )}
 
       {storyComposerOpen && (
         <div className="story-modal-backdrop" role="presentation" onMouseDown={(event) => {
@@ -3743,11 +3845,22 @@ export default function App() {
         }}>
           <section className="story-viewer" role="dialog" aria-modal="true" aria-label="просмотр истории">
             <header className="story-viewer-header">
-              <Avatar profile={storyViewer.author} online={onlineUserIds.includes(storyViewer.author.id)} />
-              <div>
-                <strong>{displayName(storyViewer.author)}</strong>
-                <small>@{storyViewer.author.username} · до {new Date(storyViewer.expires_at).toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>
-              </div>
+              <button
+                className="story-viewer-profile"
+                type="button"
+                onClick={() => {
+                  const author = storyViewer.author;
+                  setStoryViewer(null);
+                  openPublicProfile(author);
+                }}
+                aria-label={`открыть профиль ${displayName(storyViewer.author)}`}
+              >
+                <Avatar profile={storyViewer.author} online={onlineUserIds.includes(storyViewer.author.id)} />
+                <span>
+                  <strong>{displayName(storyViewer.author)}</strong>
+                  <small>@{storyViewer.author.username} · до {new Date(storyViewer.expires_at).toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>
+                </span>
+              </button>
               <button type="button" className="story-close" onClick={() => setStoryViewer(null)}>×</button>
             </header>
             <div className="story-viewer-media">
