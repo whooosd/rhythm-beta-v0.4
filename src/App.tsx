@@ -92,6 +92,110 @@ type ChatWallpaper = {
   imageUrl?: string | null;
 };
 
+
+type MessageReceiptState = 'sent' | 'delivered' | 'read';
+type MessageReceiptSummary = {
+  status: MessageReceiptState;
+  deliveredCount: number;
+  readCount: number;
+  recipientCount: number;
+};
+
+type ReceiptMessage = { id: string; sender_id: string };
+
+async function markMessagesReceived(
+  conversationId: string,
+  messageIds: string[],
+  markRead: boolean,
+) {
+  if (!messageIds.length) return;
+  // Keep each RPC payload within the server-side 100-message safety limit.
+  for (let offset = 0; offset < messageIds.length; offset += 100) {
+    const batch = messageIds.slice(offset, offset + 100);
+    const { error } = await supabase.rpc('rhythm_mark_messages_received', {
+      p_conversation_id: conversationId,
+      p_message_ids: batch,
+      p_mark_read: markRead,
+    });
+    if (error) {
+      // Receipt support is optional until its SQL migration has been applied.
+      console.warn('Rhythm message receipt update failed:', error.message);
+      return;
+    }
+  }
+}
+
+async function fetchMessageReceiptSummaries(
+  conversationId: string,
+  messages: ReceiptMessage[],
+  userId: string,
+): Promise<Record<string, MessageReceiptSummary>> {
+  const ownMessages = messages.filter((message) => message.sender_id === userId);
+  if (!ownMessages.length) return {};
+
+  const messageIds = ownMessages.map((message) => message.id);
+  const [{ data: memberRows, error: memberError }, { data: receiptRows, error: receiptError }] = await Promise.all([
+    supabase.from('conversation_members').select('user_id').eq('conversation_id', conversationId),
+    supabase.from('message_receipts')
+      .select('message_id, user_id, delivered_at, read_at')
+      .eq('conversation_id', conversationId)
+      .in('message_id', messageIds),
+  ]);
+
+  if (memberError) throw memberError;
+  if (receiptError) throw receiptError;
+
+  const recipientIds = (memberRows ?? [])
+    .map((member) => member.user_id as string)
+    .filter((memberId) => memberId !== userId);
+  const recipientSet = new Set(recipientIds);
+  const byMessage = new Map<string, Array<{ user_id: string; delivered_at: string | null; read_at: string | null }>>();
+
+  for (const receipt of receiptRows ?? []) {
+    if (!recipientSet.has(receipt.user_id as string)) continue;
+    const list = byMessage.get(receipt.message_id as string) ?? [];
+    list.push({
+      user_id: receipt.user_id as string,
+      delivered_at: (receipt.delivered_at as string | null) ?? null,
+      read_at: (receipt.read_at as string | null) ?? null,
+    });
+    byMessage.set(receipt.message_id as string, list);
+  }
+
+  const summaries: Record<string, MessageReceiptSummary> = {};
+  for (const message of ownMessages) {
+    const receipts = byMessage.get(message.id) ?? [];
+    const deliveredCount = receipts.filter((receipt) => Boolean(receipt.delivered_at)).length;
+    const readCount = receipts.filter((receipt) => Boolean(receipt.read_at)).length;
+    const recipientCount = recipientIds.length;
+    const status: MessageReceiptState = recipientCount > 0 && readCount >= recipientCount
+      ? 'read'
+      : deliveredCount > 0
+        ? 'delivered'
+        : 'sent';
+    summaries[message.id] = { status, deliveredCount, readCount, recipientCount };
+  }
+  return summaries;
+}
+
+function MessageReceipt({ summary }: { summary?: MessageReceiptSummary }) {
+  const status = summary?.status ?? 'sent';
+  const title = status === 'read'
+    ? summary && summary.recipientCount > 1
+      ? `прочитали ${summary.readCount} из ${summary.recipientCount} участников`
+      : 'доставлено и прочитано'
+    : status === 'delivered'
+      ? summary && summary.recipientCount > 1
+        ? `доставлено ${summary.deliveredCount} из ${summary.recipientCount} участников, ещё не все прочитали`
+        : 'доставлено, но не прочитано'
+      : 'отправлено, но пока не доставлено';
+  return (
+    <span className={`message-receipt is-${status}`} title={title} aria-label={title}>
+      {status === 'sent' ? '✓' : '✓✓'}
+    </span>
+  );
+}
+
  type AdminTarget = Profile & { role: string; is_banned: boolean; ban_reason?: string | null };
 type GiftCatalogItem = { id: string; name: string; icon: string; price: number };
 type ReceivedGift = { gift_id: string; gift_name: string; gift_icon: string; gift_price: number; message: string; sender_username: string; created_at: string };
@@ -331,8 +435,15 @@ export default function App() {
   const [chats, setChats] = useState<Chat[]>([]);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [messageReceiptStatuses, setMessageReceiptStatuses] = useState<Record<string, MessageReceiptSummary>>({});
+  const [typingConversations, setTypingConversations] = useState<Record<string, boolean>>({});
   const [draft, setDraft] = useState('');
   const [sendBusy, setSendBusy] = useState(false);
+  const typingChannelsRef = useRef<Map<string, any>>(new Map());
+  const typingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const typingExpiryTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const typingLastSentRef = useRef<Map<string, number>>(new Map());
+  const messagesRef = useRef<Message[]>([]);
   const [loadingChats, setLoadingChats] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
@@ -401,9 +512,11 @@ export default function App() {
 
   const selectedChat =
     chats.find((chat) => chat.id === selectedChatId) ?? null;
+  const directChatIdsKey = chats.map((chat) => chat.id).join('|');
   const selectedChatBlocked = Boolean(
     selectedChat && blockedUserIds.includes(selectedChat.partner.id),
   );
+  messagesRef.current = messages;
 
   async function enableNotifications() {
     if (typeof Notification === 'undefined') {
@@ -1513,8 +1626,8 @@ export default function App() {
     setStoryItems(mapped.filter((item): item is StoryEntry => item !== null));
   }, []);
 
-  // Load messages for the selected conversation.
-  const loadMessages = useCallback(async (conversationId: string) => {
+  // Load messages for the selected conversation and refresh delivery/read receipts.
+  const loadMessages = useCallback(async (conversationId: string, markAsRead = true) => {
     setLoadingMessages(true);
 
     try {
@@ -1529,7 +1642,26 @@ export default function App() {
         .limit(100);
 
       if (error) throw error;
-      setMessages((data ?? []) as Message[]);
+      const loadedMessages = (data ?? []) as Message[];
+      setMessages(loadedMessages);
+
+      const currentUserId = session?.user.id;
+      if (currentUserId) {
+        const incomingIds = loadedMessages
+          .filter((message) => message.sender_id !== currentUserId)
+          .map((message) => message.id);
+        await markMessagesReceived(conversationId, incomingIds, markAsRead);
+
+        try {
+          const summaries = await fetchMessageReceiptSummaries(conversationId, loadedMessages, currentUserId);
+          setMessageReceiptStatuses(summaries);
+        } catch (receiptError) {
+          console.warn('Rhythm receipt summaries are unavailable:', receiptError);
+          setMessageReceiptStatuses({});
+        }
+      } else {
+        setMessageReceiptStatuses({});
+      }
     } catch (error) {
       setNotice(
         error instanceof Error
@@ -1539,7 +1671,7 @@ export default function App() {
     } finally {
       setLoadingMessages(false);
     }
-  }, []);
+  }, [session?.user.id]);
 
   const loadPinnedMessages = useCallback(async (conversationId: string) => {
     setPinnedMessages([]);
@@ -1615,6 +1747,55 @@ export default function App() {
       .catch((error) => setNotice(makeError(error, 'не удалось загрузить истории')));
   }, [session, deviceReady, loadMyProfile, loadChats, loadSidebarCommunities, loadBlockedUsers, cleanupExpiredOwnStories, loadStories]);
 
+  // When this device reconnects, sync recent incoming messages as delivered even
+  // if the recipient has not opened each conversation yet.
+  useEffect(() => {
+    if (!session || !deviceReady) return;
+    let active = true;
+
+    const syncRecentDeliveries = async () => {
+      const { data: memberships, error: membershipError } = await supabase
+        .from('conversation_members')
+        .select('conversation_id')
+        .eq('user_id', session.user.id);
+      if (membershipError) {
+        console.warn('Rhythm delivery sync could not load conversations:', membershipError.message);
+        return;
+      }
+
+      const conversationIds = [...new Set((memberships ?? []).map((row) => row.conversation_id as string))];
+      for (let offset = 0; offset < conversationIds.length && active; offset += 30) {
+        const batch = conversationIds.slice(offset, offset + 30);
+        const { data: incoming, error } = await supabase
+          .from('messages')
+          .select('id, conversation_id, sender_id')
+          .in('conversation_id', batch)
+          .neq('sender_id', session.user.id)
+          .is('deleted_at', null)
+          .order('created_at', { ascending: false })
+          .limit(500);
+        if (error) {
+          console.warn('Rhythm delivery sync could not load messages:', error.message);
+          continue;
+        }
+
+        const byConversation = new Map<string, string[]>();
+        for (const message of incoming ?? []) {
+          const ids = byConversation.get(message.conversation_id) ?? [];
+          ids.push(message.id);
+          byConversation.set(message.conversation_id, ids);
+        }
+        for (const [conversationId, ids] of byConversation) {
+          if (!active) break;
+          await markMessagesReceived(conversationId, ids, false);
+        }
+      }
+    };
+
+    void syncRecentDeliveries();
+    return () => { active = false; };
+  }, [session?.user.id, deviceReady]);
+
   // Keep stories fresh while the app remains open and remove this user's expired uploads.
   useEffect(() => {
     if (!session || !deviceReady) return;
@@ -1676,7 +1857,21 @@ export default function App() {
       .channel(`rhythm-incoming-notifications-${session.user.id}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
         const message = payload.new as Message;
-        if (!userSettings.notifications_enabled || !message || message.sender_id === session.user.id || message.deleted_at) return;
+        if (!message || message.sender_id === session.user.id || message.deleted_at) return;
+
+        const isMobileLayout = typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches;
+        const isConversationOpen = activePage === 'chats'
+          && selectedChatId === message.conversation_id
+          && (!isMobileLayout || mobileChatOpen)
+          && typeof document !== 'undefined'
+          && document.visibilityState === 'visible';
+        void markMessagesReceived(
+          message.conversation_id,
+          [message.id],
+          isConversationOpen,
+        );
+
+        if (!userSettings.notifications_enabled) return;
         const chat = chats.find((item) => item.id === message.conversation_id);
         const senderName = chat ? displayName(chat.partner) : 'новое сообщение';
         const body = message.message_type === 'text'
@@ -1686,7 +1881,7 @@ export default function App() {
               : message.mime_type === 'image/gif' ? 'GIF' : 'вложение';
         playIncomingMessageSound();
         setNotice(`${senderName}: ${body}`);
-        if (userSettings.notifications_enabled && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           const notification = new Notification(senderName, { body, tag: `rhythm-${message.id}` });
           notification.onclick = () => {
             window.focus();
@@ -1699,7 +1894,100 @@ export default function App() {
       })
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
-  }, [session, deviceReady, chats, notificationSoundEnabled, userSettings.notifications_enabled]);
+  }, [session, deviceReady, chats, notificationSoundEnabled, userSettings.notifications_enabled, activePage, selectedChatId, mobileChatOpen]);
+
+  // Each direct conversation has a lightweight broadcast channel for typing previews.
+  useEffect(() => {
+    if (!session || !deviceReady || !directChatIdsKey) {
+      setTypingConversations({});
+      return;
+    }
+
+    const conversationIds = directChatIdsKey.split('|').filter(Boolean);
+    const channels = new Map<string, any>();
+    for (const conversationId of conversationIds) {
+      const channel = supabase
+        .channel(`rhythm-typing-${conversationId}`, { config: { broadcast: { self: false } } })
+        .on('broadcast', { event: 'typing' }, ({ payload }) => {
+          const typingPayload = payload as { user_id?: string; is_typing?: boolean };
+          if (!typingPayload?.user_id || typingPayload.user_id === session.user.id) return;
+
+          const isTyping = Boolean(typingPayload.is_typing);
+          setTypingConversations((current) => ({ ...current, [conversationId]: isTyping }));
+          const previousTimer = typingExpiryTimersRef.current.get(conversationId);
+          if (previousTimer) clearTimeout(previousTimer);
+          if (isTyping) {
+            const timer = setTimeout(() => {
+              setTypingConversations((current) => ({ ...current, [conversationId]: false }));
+              typingExpiryTimersRef.current.delete(conversationId);
+            }, 4200);
+            typingExpiryTimersRef.current.set(conversationId, timer);
+          } else {
+            typingExpiryTimersRef.current.delete(conversationId);
+          }
+        })
+        .subscribe();
+      channels.set(conversationId, channel);
+    }
+
+    typingChannelsRef.current = channels;
+    return () => {
+      for (const [conversationId, channel] of channels) {
+        const timer = typingTimersRef.current.get(conversationId);
+        if (timer) clearTimeout(timer);
+        const expiry = typingExpiryTimersRef.current.get(conversationId);
+        if (expiry) clearTimeout(expiry);
+        void channel.send({
+          type: 'broadcast',
+          event: 'typing',
+          payload: { user_id: session.user.id, is_typing: false },
+        });
+        void supabase.removeChannel(channel);
+      }
+      if (typingChannelsRef.current === channels) typingChannelsRef.current = new Map();
+      setTypingConversations({});
+    };
+  }, [session?.user.id, deviceReady, directChatIdsKey]);
+
+  function broadcastDirectTyping(conversationId: string, isTyping: boolean) {
+    if (!session) return;
+    const channel = typingChannelsRef.current.get(conversationId);
+    if (!channel) return;
+    void channel.send({
+      type: 'broadcast',
+      event: 'typing',
+      payload: { user_id: session.user.id, is_typing: isTyping },
+    });
+  }
+
+  function updateDirectDraft(value: string) {
+    setDraft(value);
+    if (!selectedChatId || !session) return;
+
+    const existingTimer = typingTimersRef.current.get(selectedChatId);
+    if (existingTimer) clearTimeout(existingTimer);
+    typingTimersRef.current.delete(selectedChatId);
+
+    if (!value.trim()) {
+      broadcastDirectTyping(selectedChatId, false);
+      typingLastSentRef.current.delete(selectedChatId);
+      return;
+    }
+
+    const now = Date.now();
+    const lastSent = typingLastSentRef.current.get(selectedChatId) ?? 0;
+    if (now - lastSent > 850) {
+      broadcastDirectTyping(selectedChatId, true);
+      typingLastSentRef.current.set(selectedChatId, now);
+    }
+
+    const stopTimer = setTimeout(() => {
+      broadcastDirectTyping(selectedChatId, false);
+      typingTimersRef.current.delete(selectedChatId);
+      typingLastSentRef.current.delete(selectedChatId);
+    }, 1900);
+    typingTimersRef.current.set(selectedChatId, stopTimer);
+  }
 
   // Realtime updates for the selected conversation.
   useEffect(() => {
@@ -1709,7 +1997,12 @@ export default function App() {
       return;
     }
 
-    void loadMessages(selectedChatId);
+    const mobileLayout = typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches;
+    const canMarkAsRead = activePage === 'chats'
+      && (!mobileLayout || mobileChatOpen)
+      && typeof document !== 'undefined'
+      && document.visibilityState === 'visible';
+    void loadMessages(selectedChatId, canMarkAsRead);
     void loadPinnedMessages(selectedChatId);
 
     const channel = supabase
@@ -1723,7 +2016,12 @@ export default function App() {
           filter: `conversation_id=eq.${selectedChatId}`,
         },
         () => {
-          void loadMessages(selectedChatId);
+          const currentMobileLayout = typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches;
+          const conversationIsVisible = activePage === 'chats'
+            && (!currentMobileLayout || mobileChatOpen)
+            && typeof document !== 'undefined'
+            && document.visibilityState === 'visible';
+          void loadMessages(selectedChatId, conversationIsVisible);
           void loadChats(session.user.id);
         },
       )
@@ -1737,12 +2035,55 @@ export default function App() {
         },
         () => void loadPinnedMessages(selectedChatId),
       )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'message_receipts',
+          filter: `conversation_id=eq.${selectedChatId}`,
+        },
+        () => {
+          const currentUserId = session.user.id;
+          void fetchMessageReceiptSummaries(selectedChatId, messagesRef.current, currentUserId)
+            .then(setMessageReceiptStatuses)
+            .catch((receiptError) => console.warn('Rhythm receipt refresh failed:', receiptError));
+        },
+      )
       .subscribe();
 
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [session, deviceReady, selectedChatId, loadMessages, loadChats, loadPinnedMessages]);
+  }, [session, deviceReady, selectedChatId, activePage, mobileChatOpen, loadMessages, loadChats, loadPinnedMessages]);
+
+  // If the user returns to an already-open chat, mark its visible incoming
+  // messages as read instead of waiting for another realtime event.
+  useEffect(() => {
+    if (!session || !deviceReady || !selectedChatId) return;
+
+    const markVisibleMessagesRead = () => {
+      const mobileLayout = typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches;
+      const isVisible = activePage === 'chats'
+        && (!mobileLayout || mobileChatOpen)
+        && typeof document !== 'undefined'
+        && document.visibilityState === 'visible';
+      if (!isVisible) return;
+
+      const incomingIds = messagesRef.current
+        .filter((message) => message.conversation_id === selectedChatId && message.sender_id !== session.user.id)
+        .map((message) => message.id);
+      void markMessagesReceived(selectedChatId, incomingIds, true);
+    };
+
+    document.addEventListener('visibilitychange', markVisibleMessagesRead);
+    window.addEventListener('focus', markVisibleMessagesRead);
+    markVisibleMessagesRead();
+    return () => {
+      document.removeEventListener('visibilitychange', markVisibleMessagesRead);
+      window.removeEventListener('focus', markVisibleMessagesRead);
+    };
+  }, [session?.user.id, deviceReady, selectedChatId, activePage, mobileChatOpen]);
 
   // Realtime updates for conversation membership.
   useEffect(() => {
@@ -2447,6 +2788,11 @@ export default function App() {
       setNotice(`сообщение не отправлено: ${error.message}`);
     } else {
       setDraft('');
+      broadcastDirectTyping(selectedChatId, false);
+      const typingTimer = typingTimersRef.current.get(selectedChatId);
+      if (typingTimer) clearTimeout(typingTimer);
+      typingTimersRef.current.delete(selectedChatId);
+      typingLastSentRef.current.delete(selectedChatId);
       await loadMessages(selectedChatId);
       await loadChats(session.user.id);
     }
@@ -2798,18 +3144,20 @@ export default function App() {
                         <Avatar profile={chat.partner} online={onlineUserIds.includes(chat.partner.id)} />
                         <span className="chat-list-text">
                           <strong>{displayName(chat.partner)}</strong>
-                          <small>
-                            {chat.lastMessage
-                              ? chat.lastMessage.message_type === 'text'
-                                ? chat.lastMessage.content
-                                : chat.lastMessage.message_type === 'voice'
-                                  ? 'голосовое сообщение'
-                                  : chat.lastMessage.message_type === 'video_note'
-                                    ? 'видеокружок'
-                                    : chat.lastMessage.mime_type === 'image/gif'
-                                      ? 'GIF'
-                                      : 'вложение'
-                              : `@${chat.partner.username}`}
+                          <small className={typingConversations[chat.id] ? 'chat-preview-typing' : undefined}>
+                            {typingConversations[chat.id]
+                              ? 'печатает...'
+                              : chat.lastMessage
+                                ? chat.lastMessage.message_type === 'text'
+                                  ? chat.lastMessage.content
+                                  : chat.lastMessage.message_type === 'voice'
+                                    ? 'голосовое сообщение'
+                                    : chat.lastMessage.message_type === 'video_note'
+                                      ? 'видеокружок'
+                                      : chat.lastMessage.mime_type === 'image/gif'
+                                        ? 'GIF'
+                                        : 'вложение'
+                                : `@${chat.partner.username}`}
                           </small>
                         </span>
                         <span className="chat-time">{formatTime(chat.lastMessage?.created_at)}</span>
@@ -3582,7 +3930,10 @@ export default function App() {
                             ) : (
                               <MessageAttachment message={message} />
                             )}
-                            <span>{formatTime(message.created_at)}</span>
+                            <div className="message-bubble-meta">
+                              <span className="message-time">{formatTime(message.created_at)}</span>
+                              {mine && <MessageReceipt summary={messageReceiptStatuses[message.id]} />}
+                            </div>
                           </div>
                         </div>
                       );
@@ -3620,7 +3971,15 @@ export default function App() {
                     />
                     <textarea
                       value={draft}
-                      onChange={(event) => setDraft(event.target.value)}
+                      onChange={(event) => updateDirectDraft(event.target.value)}
+                      onBlur={() => {
+                        if (!selectedChatId) return;
+                        broadcastDirectTyping(selectedChatId, false);
+                        const typingTimer = typingTimersRef.current.get(selectedChatId);
+                        if (typingTimer) clearTimeout(typingTimer);
+                        typingTimersRef.current.delete(selectedChatId);
+                        typingLastSentRef.current.delete(selectedChatId);
+                      }}
                       onKeyDown={handleComposerKeyDown}
                       placeholder="сообщение..."
                       rows={1}
@@ -4933,6 +5292,13 @@ export function RhythmCommunity({
   const [selectedGroup, setSelectedGroup] = useState<GroupSummary | null>(null);
   const [selectedChannel, setSelectedChannel] = useState<ChannelSummary | null>(null);
   const [groupMessages, setGroupMessages] = useState<GroupMessage[]>([]);
+  const groupMessagesRef = useRef<GroupMessage[]>([]);
+  groupMessagesRef.current = groupMessages;
+  const [groupReceiptStatuses, setGroupReceiptStatuses] = useState<Record<string, MessageReceiptSummary>>({});
+  const [groupTyping, setGroupTyping] = useState(false);
+  const groupChannelRef = useRef<any>(null);
+  const groupTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const groupTypingExpiryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [posts, setPosts] = useState<ChannelPost[]>([]);
   const [groupTitle, setGroupTitle] = useState('');
   const [groupUsernames, setGroupUsernames] = useState('');
@@ -5069,7 +5435,13 @@ export function RhythmCommunity({
       .limit(100);
     if (error) throw error;
 
-    const list = await Promise.all((data ?? []).map(async (message) => {
+    const rawMessages = data ?? [];
+    const incomingIds = rawMessages
+      .filter((message) => message.sender_id !== userId)
+      .map((message) => message.id);
+    await markMessagesReceived(conversationId, incomingIds, true);
+
+    const list = await Promise.all(rawMessages.map(async (message) => {
       let mediaUrl: string | null = null;
       if (message.media_path) {
         const { data: signed } = await supabase.storage
@@ -5080,7 +5452,14 @@ export function RhythmCommunity({
       return { ...message, mediaUrl } as GroupMessage;
     }));
     setGroupMessages(list);
-  }, []);
+    try {
+      const summaries = await fetchMessageReceiptSummaries(conversationId, list, userId);
+      setGroupReceiptStatuses(summaries);
+    } catch (receiptError) {
+      console.warn('Rhythm group receipt summaries are unavailable:', receiptError);
+      setGroupReceiptStatuses({});
+    }
+  }, [userId]);
 
   const loadGroupPins = useCallback(async (conversationId: string) => {
     const { data: pins, error } = await supabase
@@ -5140,7 +5519,7 @@ export function RhythmCommunity({
     void loadGroupPins(selectedGroup.id);
 
     const channel = supabase
-      .channel(`rhythm-group-${selectedGroup.id}`)
+      .channel(`rhythm-group-${selectedGroup.id}`, { config: { broadcast: { self: false } } })
       .on('postgres_changes', {
         event: '*', schema: 'public', table: 'messages',
         filter: `conversation_id=eq.${selectedGroup.id}`,
@@ -5149,9 +5528,39 @@ export function RhythmCommunity({
         event: '*', schema: 'public', table: 'conversation_pins',
         filter: `conversation_id=eq.${selectedGroup.id}`,
       }, () => { void loadGroupPins(selectedGroup.id); })
+      .on('postgres_changes', {
+        event: '*', schema: 'public', table: 'message_receipts',
+        filter: `conversation_id=eq.${selectedGroup.id}`,
+      }, () => {
+        void fetchMessageReceiptSummaries(selectedGroup.id, groupMessagesRef.current, userId)
+          .then(setGroupReceiptStatuses)
+          .catch((receiptError) => console.warn('Rhythm group receipt refresh failed:', receiptError));
+      })
+      .on('broadcast', { event: 'typing' }, ({ payload }) => {
+        const typingPayload = payload as { user_id?: string; is_typing?: boolean };
+        if (!typingPayload?.user_id || typingPayload.user_id === userId) return;
+        setGroupTyping(Boolean(typingPayload.is_typing));
+        if (groupTypingExpiryRef.current) clearTimeout(groupTypingExpiryRef.current);
+        if (typingPayload.is_typing) {
+          groupTypingExpiryRef.current = setTimeout(() => {
+            setGroupTyping(false);
+            groupTypingExpiryRef.current = null;
+          }, 4200);
+        } else {
+          groupTypingExpiryRef.current = null;
+        }
+      })
       .subscribe();
 
-    return () => { void supabase.removeChannel(channel); };
+    groupChannelRef.current = channel;
+    return () => {
+      if (groupTypingTimerRef.current) clearTimeout(groupTypingTimerRef.current);
+      if (groupTypingExpiryRef.current) clearTimeout(groupTypingExpiryRef.current);
+      void channel.send({ type: 'broadcast', event: 'typing', payload: { user_id: userId, is_typing: false } });
+      if (groupChannelRef.current === channel) groupChannelRef.current = null;
+      setGroupTyping(false);
+      void supabase.removeChannel(channel);
+    };
   }, [section, selectedGroup, loadGroupMessages, loadGroupPins]);
 
   const loadChannelPosts = useCallback(async (channelId: string) => {
@@ -5198,6 +5607,22 @@ export function RhythmCommunity({
   useEffect(() => {
     groupEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [groupMessages]);
+
+  function updateGroupComposer(value: string) {
+    setComposer(value);
+    const channel = groupChannelRef.current;
+    if (!channel) return;
+    if (groupTypingTimerRef.current) clearTimeout(groupTypingTimerRef.current);
+    if (!value.trim()) {
+      void channel.send({ type: 'broadcast', event: 'typing', payload: { user_id: userId, is_typing: false } });
+      return;
+    }
+    void channel.send({ type: 'broadcast', event: 'typing', payload: { user_id: userId, is_typing: true } });
+    groupTypingTimerRef.current = setTimeout(() => {
+      void channel.send({ type: 'broadcast', event: 'typing', payload: { user_id: userId, is_typing: false } });
+      groupTypingTimerRef.current = null;
+    }, 1900);
+  }
 
   async function deleteOrLeaveGroup() {
     if (!selectedGroup || busy) return;
@@ -5372,6 +5797,9 @@ export function RhythmCommunity({
     if (error) setNotice(error.message);
     else {
       setComposer('');
+      if (groupTypingTimerRef.current) clearTimeout(groupTypingTimerRef.current);
+      groupTypingTimerRef.current = null;
+      void groupChannelRef.current?.send({ type: 'broadcast', event: 'typing', payload: { user_id: userId, is_typing: false } });
       await loadGroupMessages(selectedGroup.id);
     }
     setBusy(false);
@@ -5528,6 +5956,7 @@ export function RhythmCommunity({
                     >
                       <div className="community-message-meta">
                         {message.sender_id === userId ? 'ты' : 'участник'} · {formatDate(message.created_at)}
+                        {message.sender_id === userId && <MessageReceipt summary={groupReceiptStatuses[message.id]} />}
                       </div>
                       {message.message_type === 'text' ? <p>{message.content}</p> : <CommunityAttachment message={message} />}
                     </article>
@@ -5535,10 +5964,17 @@ export function RhythmCommunity({
                   {!groupMessages.length && <p className="community-muted centered">здесь пока нет сообщений. начни общение.</p>}
                   <div ref={groupEndRef} />
                 </div>
+                {groupTyping && <div className="community-typing-indicator">печатает...</div>}
                 <form className="community-composer" onSubmit={(event) => void sendGroupMessage(event)}>
                   <RecorderControls conversationId={currentGroup.id} userId={userId} disabled={busy} onSent={() => void loadGroupMessages(currentGroup.id)} />
                   <GifUploadButton conversationId={currentGroup.id} userId={userId} disabled={busy} onSent={() => void loadGroupMessages(currentGroup.id)} />
-                  <textarea value={composer} onChange={(event) => setComposer(event.target.value)} placeholder="сообщение в группу..." rows={1} />
+                  <textarea
+                    value={composer}
+                    onChange={(event) => updateGroupComposer(event.target.value)}
+                    onBlur={() => groupChannelRef.current?.send({ type: 'broadcast', event: 'typing', payload: { user_id: userId, is_typing: false } })}
+                    placeholder="сообщение в группу..."
+                    rows={1}
+                  />
                   <button type="submit" disabled={busy || !composer.trim()}>отправить</button>
                 </form>
               </>
