@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { ChangeEvent, CSSProperties, FormEvent, KeyboardEvent, ReactNode } from 'react';
+import type { ChangeEvent, CSSProperties, FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './utils/supabase';
 import './App.css';
@@ -233,7 +233,9 @@ function MessageActionSurface({
   onDelete,
 }: MessageActionSurfaceProps) {
   const [open, setOpen] = useState(false);
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
 
   const clearOpenTimer = useCallback(() => {
     if (timerRef.current) {
@@ -242,32 +244,87 @@ function MessageActionSurface({
     }
   }, []);
 
-  const scheduleOpen = useCallback(() => {
-    clearOpenTimer();
-    timerRef.current = setTimeout(() => setOpen(true), 3000);
-  }, [clearOpenTimer]);
-
   const closeMenu = useCallback(() => {
     clearOpenTimer();
     setOpen(false);
+    setMenuPosition(null);
   }, [clearOpenTimer]);
+
+  const openAt = useCallback((clientX?: number, clientY?: number) => {
+    clearOpenTimer();
+    if (typeof clientX === 'number' && typeof clientY === 'number') {
+      const menuWidth = 176;
+      const menuHeight = canDelete ? 94 : 48;
+      setMenuPosition({
+        left: Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8)),
+        top: Math.max(8, Math.min(clientY, window.innerHeight - menuHeight - 8)),
+      });
+    } else {
+      setMenuPosition(null);
+    }
+    setOpen(true);
+  }, [canDelete, clearOpenTimer]);
+
+  const scheduleHoverOpen = useCallback(() => {
+    clearOpenTimer();
+    timerRef.current = setTimeout(() => {
+      setMenuPosition(null);
+      setOpen(true);
+    }, 3000);
+  }, [clearOpenTimer]);
+
+  const scheduleLongPress = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== 'touch') return;
+    clearOpenTimer();
+    const x = event.clientX;
+    const y = event.clientY;
+    timerRef.current = setTimeout(() => openAt(x, y), 3000);
+  }, [clearOpenTimer, openAt]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !surfaceRef.current?.contains(event.target)) closeMenu();
+    };
+    const handleEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') closeMenu();
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [open, closeMenu]);
 
   useEffect(() => () => clearOpenTimer(), [clearOpenTimer]);
 
   return (
     <div
+      ref={surfaceRef}
       className={`message-action-surface ${className}`.trim()}
-      onMouseEnter={scheduleOpen}
-      onMouseLeave={closeMenu}
-      onTouchStart={scheduleOpen}
-      onTouchMove={clearOpenTimer}
-      onTouchEnd={clearOpenTimer}
-      onTouchCancel={clearOpenTimer}
-      onContextMenu={(event) => event.preventDefault()}
+      onMouseEnter={scheduleHoverOpen}
+      onMouseLeave={clearOpenTimer}
+      onPointerDown={scheduleLongPress}
+      onPointerMove={(event) => { if (event.pointerType === 'touch') clearOpenTimer(); }}
+      onPointerUp={clearOpenTimer}
+      onPointerCancel={clearOpenTimer}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        // On touch screens the browser's native contextmenu can fire early;
+        // keep the requested full three-second long-press timer in control.
+        if (window.matchMedia('(pointer: fine)').matches) openAt(event.clientX, event.clientY);
+      }}
     >
       {children}
       {open && (
-        <div className="message-action-menu" role="menu" aria-label="действия с сообщением">
+        <div
+          className={`message-action-menu${menuPosition ? ' is-pointer-menu' : ''}`}
+          role="menu"
+          aria-label="действия с сообщением"
+          style={menuPosition ? { position: 'fixed', left: menuPosition.left, top: menuPosition.top, right: 'auto', bottom: 'auto' } : undefined}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
           <button type="button" role="menuitem" disabled={busy} onClick={() => { closeMenu(); onTogglePin(); }}>
             <span>{isPinned ? '⌁' : '⌖'}</span>{isPinned ? 'открепить' : 'закрепить'}
           </button>
@@ -279,6 +336,32 @@ function MessageActionSurface({
         </div>
       )}
     </div>
+  );
+}
+
+function GiftMessageCard({
+  content,
+  mine,
+  onOpen,
+}: {
+  content: string;
+  mine: boolean;
+  onOpen: () => void;
+}) {
+  const firstLine = content.split('\n')[0] ?? content;
+  const summary = firstLine.replace(/^🎁\s*(?:NFT-)?подарок:\s*/i, '').trim();
+  const note = content.split('\n').slice(1).join('\n').trim();
+  return (
+    <button type="button" className="gift-chat-card" onClick={onOpen}>
+      <span className="gift-chat-card-art" aria-hidden="true">🎁</span>
+      <span className="gift-chat-card-copy">
+        <strong>{mine ? 'ты отправил подарок' : 'тебе отправили подарок'}</strong>
+        <span>{summary || 'подарок Rhythm'}</span>
+        {note && <small>{note}</small>}
+        <em>нажми, чтобы посмотреть</em>
+      </span>
+      <span className="gift-chat-card-arrow" aria-hidden="true">↗</span>
+    </button>
   );
 }
 
@@ -316,6 +399,8 @@ type ReceivedGift = {
   max_level: number;
   is_limited: boolean;
 };
+type GiftMessagePreview = { content: string; sender: string; createdAt: string; mine: boolean };
+
 type ChatFilter = 'all' | 'personal' | 'groups' | 'channels';
 
 type DeviceInfo = {
@@ -611,6 +696,7 @@ export default function App() {
   const [giftMessage, setGiftMessage] = useState('');
   const [giftBusy, setGiftBusy] = useState(false);
   const [giftUpgradeBusyId, setGiftUpgradeBusyId] = useState<string | null>(null);
+  const [giftMessagePreview, setGiftMessagePreview] = useState<GiftMessagePreview | null>(null);
   const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
 
@@ -988,10 +1074,11 @@ export default function App() {
       setNotice(friendly);
       return;
     }
+    const selectedGift = giftCatalog.find((gift) => gift.id === giftId);
     setGiftPickerOpen(false);
     setGiftMessage('');
     await Promise.all([loadMessages(conversationId), loadChats(session.user.id), loadGiftData()]);
-    setNotice(`NFT-подарок отправлен пользователю @${recipientUsername}`);
+    setNotice(`${selectedGift?.is_nft ? 'NFT-подарок' : 'подарок'} отправлен пользователю @${recipientUsername}`);
   }
 
   async function upgradeReceivedGift(gift: ReceivedGift) {
@@ -3566,13 +3653,28 @@ export default function App() {
                         const upgradeCost = giftUpgradeCost(gift);
                         const canUpgrade = gift.is_nft && gift.upgradeable && gift.level < gift.max_level;
                         return (
-                          <div className={`profile-gift-item rarity-${gift.rarity}`} key={gift.gift_id} title={`${gift.gift_name} от @${gift.sender_username}`}>
-                            {gift.is_nft && <span className="profile-gift-nft-badge">NFT</span>}
-                            <strong>{gift.gift_icon}</strong>
-                            <span>{gift.gift_name}</span>
-                            <small>от @{gift.sender_username}</small>
-                            <small className="profile-gift-serial">экземпляр #{gift.serial_number ?? '—'} · уровень {gift.level}/{gift.max_level}</small>
-                            {gift.message && <small className="profile-gift-message">{gift.message}</small>}
+                          <div className={`profile-gift-item rarity-${gift.rarity} ${gift.is_nft ? 'is-nft' : 'is-standard'}`} key={gift.gift_id}>
+                            <button
+                              type="button"
+                              className="profile-gift-open"
+                              onClick={() => setGiftMessagePreview({
+                                content: `🎁 ${gift.is_nft ? 'NFT-' : ''}подарок: ${gift.gift_icon} ${gift.gift_name}${gift.is_nft && gift.serial_number ? ` · #${gift.serial_number}` : ''}${gift.is_limited ? ' · лимитированная серия' : ''}${gift.message ? `\n${gift.message}` : ''}`,
+                                sender: `@${gift.sender_username}`,
+                                createdAt: gift.created_at,
+                                mine: false,
+                              })}
+                              aria-label={`посмотреть подарок ${gift.gift_name}`}
+                            >
+                              {gift.is_nft && <span className="profile-gift-nft-badge">NFT</span>}
+                              <strong>{gift.gift_icon}</strong>
+                              <span>{gift.gift_name}</span>
+                              <small>от @{gift.sender_username}</small>
+                              {gift.is_nft ? (
+                                <small className="profile-gift-serial">экземпляр #{gift.serial_number ?? '—'} · уровень {gift.level}/{gift.max_level}</small>
+                              ) : <small className="profile-gift-standard-label">обычный подарок</small>}
+                              {gift.message && <small className="profile-gift-message">{gift.message}</small>}
+                              <em>посмотреть</em>
+                            </button>
                             {canUpgrade ? (
                               <button
                                 type="button"
@@ -3582,7 +3684,7 @@ export default function App() {
                               >
                                 {giftUpgradeBusyId === gift.gift_id ? 'улучшаем…' : `улучшить · ★ ${upgradeCost.toLocaleString('ru-RU')}`}
                               </button>
-                            ) : <small className="profile-gift-maxed">{gift.level >= gift.max_level ? 'максимальный уровень' : 'коллекционный NFT'}</small>}
+                            ) : gift.is_nft ? <small className="profile-gift-maxed">{gift.level >= gift.max_level ? 'максимальный уровень' : 'коллекционный NFT'}</small> : null}
                           </div>
                         );
                       })}
@@ -4283,7 +4385,18 @@ export default function App() {
                           >
                             <div className={`message-bubble ${pinnedMessages.some((item) => item.id === message.id) ? 'message-is-pinned' : ''}`}>
                               {message.message_type === 'text' ? (
-                                <p>{message.content}</p>
+                                message.content.startsWith('🎁 ')
+                                  ? <GiftMessageCard
+                                      content={message.content}
+                                      mine={mine}
+                                      onOpen={() => setGiftMessagePreview({
+                                        content: message.content,
+                                        sender: mine ? 'ты' : `@${selectedChat.partner.username}`,
+                                        createdAt: message.created_at,
+                                        mine,
+                                      })}
+                                    />
+                                  : <p>{message.content}</p>
                               ) : (
                                 <MessageAttachment message={message} />
                               )}
@@ -4367,31 +4480,6 @@ export default function App() {
                       {['🙂', '😂', '❤️', '👍', '🔥', '✨', '🥳', '😎', '👀', '🙏', '🎉', '💜'].map((emoji) => (
                         <button type="button" key={emoji} onClick={() => { setDraft((current) => `${current}${emoji}`); setEmojiPickerOpen(false); }}>{emoji}</button>
                       ))}
-                    </div>
-                  )}
-                  {giftPickerOpen && (
-                    <div className="composer-popover gift-popover">
-                      <div className="gift-popover-heading"><strong>подарки</strong><span>★ {starBalance.toLocaleString('ru-RU')}</span></div>
-                      <input value={giftMessage} onChange={(event) => setGiftMessage(event.target.value)} maxLength={160} placeholder="подпись к подарку (необязательно)" />
-                      <div className="gift-picker-grid">
-                        {giftCatalog.map((gift) => (
-                          <button
-                            type="button"
-                            key={gift.id}
-                            className={`gift-picker-card rarity-${gift.rarity} ${gift.is_limited ? 'is-limited' : ''}`}
-                            disabled={giftBusy || starBalance < gift.price || (gift.is_limited && gift.max_supply !== null && gift.issued_count >= gift.max_supply)}
-                            onClick={() => void sendRhythmGift(gift.id)}
-                          >
-                            {gift.is_nft && <em>NFT</em>}
-                            <strong>{gift.icon}</strong>
-                            <span>{gift.name}</span>
-                            <small>★ {gift.price.toLocaleString('ru-RU')}</small>
-                            {gift.is_limited && <small className="gift-edition-count">{gift.issued_count}/{gift.max_supply} выпущено</small>}
-                          </button>
-                        ))}
-                      </div>
-                      {!giftCatalog.length && <small className="settings-hint">загружаем каталог подарков…</small>}
-                      <small className="settings-hint">подарки становятся коллекционными NFT внутри Rhythm. улучшения оплачиваются звёздами.</small>
                     </div>
                   )}
                   <div className="composer-hint">
@@ -4659,6 +4747,78 @@ export default function App() {
           </section>
         </div>
       )}
+      {giftPickerOpen && createPortal(
+        <div
+          className="gift-picker-backdrop"
+          role="presentation"
+          onMouseDown={(event) => { if (event.target === event.currentTarget && !giftBusy) setGiftPickerOpen(false); }}
+        >
+          <section className="gift-popover" role="dialog" aria-modal="true" aria-label="выбор подарка">
+            <header className="gift-popover-heading">
+              <div><strong>подарки</strong><small>выбери подарок и добавь подпись</small></div>
+              <span>★ {starBalance.toLocaleString('ru-RU')}</span>
+              <button type="button" className="gift-popover-close" onClick={() => setGiftPickerOpen(false)} disabled={giftBusy} aria-label="закрыть">×</button>
+            </header>
+            <input value={giftMessage} onChange={(event) => setGiftMessage(event.target.value)} maxLength={160} placeholder="подпись к подарку (необязательно)" />
+            <div className="gift-picker-section">
+              <div className="gift-picker-section-title"><strong>обычные подарки</strong><small>без NFT и улучшений</small></div>
+              <div className="gift-picker-grid">
+                {giftCatalog.filter((gift) => !gift.is_nft).map((gift) => (
+                  <button type="button" key={gift.id} className="gift-picker-card rarity-common" disabled={giftBusy}
+                    onClick={() => { if (starBalance < gift.price) { setNotice(`не хватает ${ (gift.price - starBalance).toLocaleString('ru-RU') } звёзд`); return; } void sendRhythmGift(gift.id); }}>
+                    <strong>{gift.icon}</strong><span>{gift.name}</span><small>★ {gift.price.toLocaleString('ru-RU')}</small>
+                    {starBalance < gift.price && <small className="gift-shortage">не хватает {(gift.price - starBalance).toLocaleString('ru-RU')} ★</small>}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="gift-picker-section nft-section">
+              <div className="gift-picker-section-title"><strong>NFT-коллекция</strong><small>комета и лимитированные предметы</small></div>
+              <div className="gift-picker-grid">
+                {giftCatalog.filter((gift) => gift.is_nft).map((gift) => {
+                  const soldOut = gift.is_limited && gift.max_supply !== null && gift.issued_count >= gift.max_supply;
+                  const shortage = Math.max(0, gift.price - starBalance);
+                  return (
+                    <button type="button" key={gift.id}
+                      className={`gift-picker-card rarity-${gift.rarity} ${gift.is_limited ? 'is-limited' : ''}`}
+                      disabled={giftBusy || soldOut}
+                      onClick={() => { if (shortage > 0) { setNotice(`для подарка «${gift.name}» не хватает ${shortage.toLocaleString('ru-RU')} звёзд`); return; } void sendRhythmGift(gift.id); }}>
+                      <em>NFT</em><strong>{gift.icon}</strong><span>{gift.name}</span><small>★ {gift.price.toLocaleString('ru-RU')}</small>
+                      {gift.is_limited && <small className="gift-edition-count">{gift.issued_count}/{gift.max_supply} выпущено</small>}
+                      {shortage > 0 && !soldOut && <small className="gift-shortage">не хватает {shortage.toLocaleString('ru-RU')} ★</small>}
+                      {soldOut && <small className="gift-sold-out">выпуск завершён</small>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {!giftCatalog.length && <p className="gift-empty-state">каталог подарков пока не загрузился. попробуй закрыть и открыть окно ещё раз.</p>}
+            <p className="gift-picker-footnote">подпись увидит получатель. NFT можно улучшать до 5-го уровня.</p>
+          </section>
+        </div>,
+        document.body,
+      )}
+
+      {giftMessagePreview && createPortal(
+        <div className="gift-preview-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setGiftMessagePreview(null); }}>
+          <section className="gift-preview-modal" role="dialog" aria-modal="true" aria-label="подарок Rhythm">
+            <button type="button" className="gift-preview-close" onClick={() => setGiftMessagePreview(null)} aria-label="закрыть">×</button>
+            <div className="gift-preview-glow" />
+            <div className="gift-preview-icon">{giftMessagePreview.content.split('\n')[0].replace(/^🎁\s*(?:NFT-)?подарок:\s*/i, '').trim().split(/\s+/)[0] || '✦'}</div>
+            <span className="gift-preview-kicker">RHYTHM GIFT</span>
+            <h2>{giftMessagePreview.content.split('\n')[0].replace(/^🎁\s*(?:NFT-)?подарок:\s*/i, '').trim().replace(/^\S+\s*/, '')}</h2>
+            {giftMessagePreview.content.includes('NFT-подарок') && <span className="gift-preview-nft">NFT · КОЛЛЕКЦИОННЫЙ ПРЕДМЕТ</span>}
+            {giftMessagePreview.content.split('\n').slice(1).join('\n').trim() && (
+              <p className="gift-preview-note">{giftMessagePreview.content.split('\n').slice(1).join('\n').trim()}</p>
+            )}
+            <div className="gift-preview-meta"><span>отправитель</span><strong>{giftMessagePreview.sender}</strong></div>
+            <small className="gift-preview-date">{formatDate(giftMessagePreview.createdAt)}</small>
+            <button type="button" className="gift-preview-done" onClick={() => setGiftMessagePreview(null)}>закрыть</button>
+          </section>
+        </div>,
+        document.body,
+      )}
+
     </main>
   );
 }
