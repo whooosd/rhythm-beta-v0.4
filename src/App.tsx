@@ -419,6 +419,7 @@ type ReceivedGift = {
   is_limited: boolean;
 };
 type GiftMessagePreview = { content: string; sender: string; createdAt: string; mine: boolean };
+type GiftRecipientTarget = { id: string; username: string; isSelf: boolean };
 
 type ChatFilter = 'all' | 'personal' | 'groups' | 'channels';
 
@@ -712,6 +713,7 @@ export default function App() {
   const [giftCatalog, setGiftCatalog] = useState<GiftCatalogItem[]>([]);
   const [receivedGifts, setReceivedGifts] = useState<ReceivedGift[]>([]);
   const [giftPickerOpen, setGiftPickerOpen] = useState(false);
+  const [giftRecipientTarget, setGiftRecipientTarget] = useState<GiftRecipientTarget | null>(null);
   const [giftMessage, setGiftMessage] = useState('');
   const [giftBusy, setGiftBusy] = useState(false);
   const [giftUpgradeBusyId, setGiftUpgradeBusyId] = useState<string | null>(null);
@@ -725,6 +727,9 @@ export default function App() {
   const [searchBusy, setSearchBusy] = useState(false);
   const searchRequestRef = useRef(0);
   const [viewedProfile, setViewedProfile] = useState<Profile | null>(null);
+  const [viewedProfileGifts, setViewedProfileGifts] = useState<ReceivedGift[]>([]);
+  const [viewedProfileGiftsLoading, setViewedProfileGiftsLoading] = useState(false);
+  const [viewedProfileGiftsError, setViewedProfileGiftsError] = useState('');
 
   // Navigation and notices
   const [activePage, setActivePage] = useState<Page>('chats');
@@ -1073,12 +1078,15 @@ export default function App() {
   }
 
   async function sendRhythmGift(giftId: string) {
-    if (!session || !selectedChat || giftBusy) return;
-    const conversationId = selectedChat.id;
-    const recipientUsername = selectedChat.partner.username;
+    const target = giftRecipientTarget ?? (selectedChat?.partner
+      ? { id: selectedChat.partner.id, username: selectedChat.partner.username, isSelf: false }
+      : null);
+    if (!session || !target || giftBusy) return;
+
+    const activeConversationId = selectedChat?.id ?? null;
     setGiftBusy(true);
     const { error } = await supabase.rpc('send_rhythm_gift', {
-      p_recipient_id: selectedChat.partner.id,
+      p_recipient_id: target.id,
       p_gift_id: giftId,
       p_message: giftMessage.trim(),
     });
@@ -1095,11 +1103,19 @@ export default function App() {
       setNotice(friendly);
       return;
     }
+
     const selectedGift = giftCatalog.find((gift) => gift.id === giftId);
     setGiftPickerOpen(false);
     setGiftMessage('');
-    await Promise.all([loadMessages(conversationId), loadChats(session.user.id), loadGiftData()]);
-    setNotice(`${selectedGift?.is_nft ? 'NFT-подарок' : 'подарок'} отправлен пользователю @${recipientUsername}`);
+    setGiftRecipientTarget(null);
+    const refreshTasks: Promise<unknown>[] = [loadChats(session.user.id), loadGiftData()];
+    if (!target.isSelf && activeConversationId && selectedChat?.partner.id === target.id) {
+      refreshTasks.push(loadMessages(activeConversationId));
+    }
+    await Promise.all(refreshTasks);
+    setNotice(target.isSelf
+      ? `ты подарил себе ${selectedGift?.is_nft ? 'NFT-подарок' : 'подарок'} «${selectedGift?.name ?? 'Rhythm'}»`
+      : `${selectedGift?.is_nft ? 'NFT-подарок' : 'подарок'} отправлен пользователю @${target.username}`);
   }
 
   async function upgradeReceivedGift(gift: ReceivedGift) {
@@ -1410,6 +1426,35 @@ export default function App() {
     if (activePage === 'settings' && deviceReady) { void refreshDeviceList(); void loadCloudPasswordStatus(); }
     if (activePage === 'profile' && deviceReady) void loadGiftData();
   }, [activePage, deviceReady, session?.user.id]);
+
+  useEffect(() => {
+    let active = true;
+    if (!viewedProfile || !session || !deviceReady) {
+      setViewedProfileGifts([]);
+      setViewedProfileGiftsLoading(false);
+      setViewedProfileGiftsError('');
+      return () => { active = false; };
+    }
+
+    setViewedProfileGifts([]);
+    setViewedProfileGiftsLoading(true);
+    setViewedProfileGiftsError('');
+    void (async () => {
+      const { data, error } = await supabase.rpc('list_profile_gifts', {
+        p_profile_user_id: viewedProfile.id,
+      });
+      if (!active) return;
+      if (error) {
+        setViewedProfileGiftsError(error.message);
+        setViewedProfileGifts([]);
+      } else {
+        setViewedProfileGifts((data ?? []) as ReceivedGift[]);
+      }
+      setViewedProfileGiftsLoading(false);
+    })();
+
+    return () => { active = false; };
+  }, [viewedProfile, session?.user.id, deviceReady]);
 
   async function loadChatWallpaper(ownerId: string, partnerId: string) {
     const { data, error } = await supabase
@@ -3667,7 +3712,21 @@ export default function App() {
                   <button type="button" onClick={() => setActivePage('settings')}>настройки</button>
                 </div>
                 <section className="profile-gifts-section">
-                  <div className="settings-section-heading"><div><strong>мои подарки</strong><small>подарки, которые тебе отправили</small></div><span className="settings-section-icon">✦</span></div>
+                  <div className="profile-gifts-heading-row">
+                    <div className="settings-section-heading"><div><strong>мои подарки</strong><small>твоя коллекция полученных подарков</small></div><span className="settings-section-icon">✦</span></div>
+                    <button
+                      type="button"
+                      className="profile-self-gift-button"
+                      onClick={() => {
+                        setGiftRecipientTarget({ id: session.user.id, username: myProfile?.username ?? 'ты', isSelf: true });
+                        setGiftMessage('');
+                        setGiftPickerOpen(true);
+                        void loadGiftData();
+                      }}
+                    >
+                      подарить себе
+                    </button>
+                  </div>
                   {receivedGifts.length ? (
                     <div className="profile-gifts-grid">
                       {receivedGifts.map((gift) => {
@@ -3710,7 +3769,7 @@ export default function App() {
                         );
                       })}
                     </div>
-                  ) : <p className="settings-hint">подарков пока нет. они появятся здесь, когда кто-нибудь отправит тебе подарок.</p>}
+                  ) : <p className="settings-hint">подарков на данный момент нету.</p>}
                 </section>
               </div>
             </div>
@@ -4507,7 +4566,15 @@ export default function App() {
                       placeholder="сообщение..."
                       rows={1}
                     />
-                    <button type="button" className="composer-tool-button gift-trigger" onClick={() => { const nextOpen = !giftPickerOpen; setGiftPickerOpen(nextOpen); setEmojiPickerOpen(false); if (nextOpen) void loadGiftData(); }} aria-label="отправить подарок">♔</button>
+                    <button type="button" className="composer-tool-button gift-trigger" onClick={() => {
+                      const nextOpen = !giftPickerOpen;
+                      setGiftRecipientTarget(nextOpen && selectedChat?.partner
+                        ? { id: selectedChat.partner.id, username: selectedChat.partner.username, isSelf: false }
+                        : null);
+                      setGiftPickerOpen(nextOpen);
+                      setEmojiPickerOpen(false);
+                      if (nextOpen) void loadGiftData();
+                    }} aria-label="отправить подарок">♔</button>
                     <button type="button" className="composer-tool-button emoji-trigger" onClick={() => { setEmojiPickerOpen((value) => !value); setGiftPickerOpen(false); }} aria-label="эмодзи">☺</button>
                     <RecorderControls
                       conversationId={selectedChat.id}
@@ -4700,6 +4767,42 @@ export default function App() {
               <span>о себе</span>
               <p>{viewedProfile.bio?.trim() || 'описание пока не добавлено'}</p>
             </div>
+            <section className="public-profile-gifts" aria-label="подарки пользователя">
+              <div className="public-profile-gifts-heading">
+                <div><strong>подарки</strong><small>коллекция этого пользователя</small></div>
+                <span>{viewedProfileGifts.length}</span>
+              </div>
+              {viewedProfileGiftsLoading ? (
+                <p className="public-profile-gifts-state">загружаем подарки...</p>
+              ) : viewedProfileGiftsError ? (
+                <p className="public-profile-gifts-state">не удалось загрузить подарки</p>
+              ) : viewedProfileGifts.length ? (
+                <div className="public-profile-gifts-grid">
+                  {viewedProfileGifts.map((gift) => (
+                    <button
+                      type="button"
+                      className={`public-profile-gift-card rarity-${gift.rarity} ${gift.is_nft ? 'is-nft' : 'is-standard'}`}
+                      key={gift.gift_id}
+                      onClick={() => setGiftMessagePreview({
+                        content: `🎁 ${gift.is_nft ? 'NFT-' : ''}подарок: ${gift.gift_icon} ${gift.gift_name}${gift.is_nft && gift.serial_number ? ` · #${gift.serial_number}` : ''}${gift.is_limited ? ' · лимитированная серия' : ''}${gift.message ? `\n${gift.message}` : ''}`,
+                        sender: `@${gift.sender_username}`,
+                        createdAt: gift.created_at,
+                        mine: false,
+                      })}
+                    >
+                      {gift.is_nft && <em>NFT</em>}
+                      <strong>{gift.gift_icon}</strong>
+                      <span>{gift.gift_name}</span>
+                      <small>от @{gift.sender_username}</small>
+                      {gift.is_nft && <small className="public-profile-gift-serial">#{gift.serial_number ?? '—'} · ур. {gift.level}/{gift.max_level}</small>}
+                      {gift.message && <small className="public-profile-gift-note">{gift.message}</small>}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="public-profile-gifts-state">подарков на данный момент нету.</p>
+              )}
+            </section>
             <button
               className="public-profile-message"
               type="button"
@@ -4803,13 +4906,13 @@ export default function App() {
         <div
           className="gift-picker-backdrop"
           role="presentation"
-          onMouseDown={(event) => { if (event.target === event.currentTarget && !giftBusy) setGiftPickerOpen(false); }}
+          onMouseDown={(event) => { if (event.target === event.currentTarget && !giftBusy) { setGiftPickerOpen(false); setGiftRecipientTarget(null); } }}
         >
           <section className="gift-popover" role="dialog" aria-modal="true" aria-label="выбор подарка">
             <header className="gift-popover-heading">
-              <div><strong>подарки</strong><small>выбери подарок и добавь подпись</small></div>
+              <div><strong>подарки</strong><small>{giftRecipientTarget?.isSelf ? 'подарок попадёт в твою коллекцию' : `получатель: @${giftRecipientTarget?.username ?? selectedChat?.partner.username ?? 'собеседник'} · добавь подпись`}</small></div>
               <span>★ {starBalance.toLocaleString('ru-RU')}</span>
-              <button type="button" className="gift-popover-close" onClick={() => setGiftPickerOpen(false)} disabled={giftBusy} aria-label="закрыть">×</button>
+              <button type="button" className="gift-popover-close" onClick={() => { setGiftPickerOpen(false); setGiftRecipientTarget(null); }} disabled={giftBusy} aria-label="закрыть">×</button>
             </header>
             <input value={giftMessage} onChange={(event) => setGiftMessage(event.target.value)} maxLength={160} placeholder="подпись к подарку (необязательно)" />
             <div className="gift-picker-section">
