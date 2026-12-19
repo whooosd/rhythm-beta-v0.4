@@ -236,6 +236,7 @@ function MessageActionSurface({
   const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const clearOpenTimer = useCallback(() => {
     if (timerRef.current) {
@@ -250,41 +251,51 @@ function MessageActionSurface({
     setMenuPosition(null);
   }, [clearOpenTimer]);
 
-  const openAt = useCallback((clientX?: number, clientY?: number) => {
+  // Place the menu relative to the actual message, never at a stale pointer
+  // coordinate or against an ancestor that may be clipped by the chat scroller.
+  const openAnchored = useCallback(() => {
     clearOpenTimer();
-    if (typeof clientX === 'number' && typeof clientY === 'number') {
-      const menuWidth = 176;
-      const menuHeight = canDelete ? 94 : 48;
-      setMenuPosition({
-        left: Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8)),
-        top: Math.max(8, Math.min(clientY, window.innerHeight - menuHeight - 8)),
-      });
-    } else {
-      setMenuPosition(null);
+    const rect = surfaceRef.current?.getBoundingClientRect();
+    if (!rect) return;
+
+    const menuWidth = 184;
+    const menuHeight = canDelete ? 96 : 48;
+    const centered = className.split(/\s+/).includes('centered');
+    const mine = className.split(/\s+/).includes('mine');
+    let left = centered
+      ? rect.left + (rect.width - menuWidth) / 2
+      : mine
+        ? rect.right - menuWidth
+        : rect.left;
+    let top = rect.bottom + 8;
+
+    if (top + menuHeight > window.innerHeight - 8) {
+      top = rect.top - menuHeight - 8;
     }
+    left = Math.max(8, Math.min(left, window.innerWidth - menuWidth - 8));
+    top = Math.max(8, Math.min(top, window.innerHeight - menuHeight - 8));
+
+    setMenuPosition({ left, top });
     setOpen(true);
-  }, [canDelete, clearOpenTimer]);
+  }, [canDelete, className, clearOpenTimer]);
 
   const scheduleHoverOpen = useCallback(() => {
     clearOpenTimer();
-    timerRef.current = setTimeout(() => {
-      setMenuPosition(null);
-      setOpen(true);
-    }, 3000);
-  }, [clearOpenTimer]);
+    timerRef.current = setTimeout(openAnchored, 3000);
+  }, [clearOpenTimer, openAnchored]);
 
   const scheduleLongPress = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType !== 'touch') return;
     clearOpenTimer();
-    const x = event.clientX;
-    const y = event.clientY;
-    timerRef.current = setTimeout(() => openAt(x, y), 3000);
-  }, [clearOpenTimer, openAt]);
+    timerRef.current = setTimeout(openAnchored, 3000);
+  }, [clearOpenTimer, openAnchored]);
 
   useEffect(() => {
     if (!open) return;
     const handleOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !surfaceRef.current?.contains(event.target)) closeMenu();
+      if (!(event.target instanceof Node)) return;
+      if (surfaceRef.current?.contains(event.target) || menuRef.current?.contains(event.target)) return;
+      closeMenu();
     };
     const handleEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') closeMenu();
@@ -311,19 +322,26 @@ function MessageActionSurface({
       onPointerCancel={clearOpenTimer}
       onContextMenu={(event) => {
         event.preventDefault();
-        // On touch screens the browser's native contextmenu can fire early;
-        // keep the requested full three-second long-press timer in control.
-        if (window.matchMedia('(pointer: fine)').matches) openAt(event.clientX, event.clientY);
+        if (window.matchMedia('(pointer: fine)').matches) openAnchored();
       }}
     >
       {children}
-      {open && (
+      {open && menuPosition && createPortal(
         <div
-          className={`message-action-menu${menuPosition ? ' is-pointer-menu' : ''}`}
+          ref={menuRef}
+          className="message-action-menu is-pointer-menu"
           role="menu"
           aria-label="действия с сообщением"
-          style={menuPosition ? { position: 'fixed', left: menuPosition.left, top: menuPosition.top, right: 'auto', bottom: 'auto' } : undefined}
+          style={{
+            position: 'fixed',
+            left: menuPosition.left,
+            top: menuPosition.top,
+            right: 'auto',
+            bottom: 'auto',
+            zIndex: 10060,
+          }}
           onPointerDown={(event) => event.stopPropagation()}
+          onContextMenu={(event) => event.preventDefault()}
         >
           <button type="button" role="menuitem" disabled={busy} onClick={() => { closeMenu(); onTogglePin(); }}>
             <span>{isPinned ? '⌁' : '⌖'}</span>{isPinned ? 'открепить' : 'закрепить'}
@@ -333,7 +351,8 @@ function MessageActionSurface({
               <span>⌫</span>удалить
             </button>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -4370,13 +4389,15 @@ export default function App() {
                   <div className="message-list">
                     {messages.map((message) => {
                       const mine = message.sender_id === session.user.id;
+                      const isGiftMessage = message.message_type === 'text' && message.content.startsWith('🎁 ');
                       return (
                         <div
-                          className={`message-row ${mine ? 'mine' : 'theirs'}`}
+                          className={`message-row ${mine ? 'mine' : 'theirs'}${isGiftMessage ? ' gift-message-row' : ''}`}
                           key={message.id}
                           id={`rhythm-message-${message.id}`}
                         >
                           <MessageActionSurface
+                            className={isGiftMessage ? 'centered' : mine ? 'mine' : 'theirs'}
                             isPinned={pinnedMessages.some((item) => item.id === message.id)}
                             busy={pinBusyId === message.id || messageDeleteBusyId === message.id}
                             canDelete={mine}

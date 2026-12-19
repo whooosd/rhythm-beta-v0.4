@@ -4954,3 +4954,85 @@ textarea:focus-visible {
   .gift-picker-grid button.gift-picker-card { min-height: 108px; }
   .gift-preview-modal { padding: 25px 18px 18px; }
 }
+
+
+/* Centered gift posts and message-anchored context actions. */
+.app-shell .message-row.gift-message-row {
+  justify-content: center !important;
+  align-items: center;
+}
+.app-shell .message-row.gift-message-row > .message-action-surface {
+  width: min(360px, 92%);
+  max-width: min(360px, 92%);
+  min-width: 0;
+  margin-inline: auto;
+}
+.app-shell .message-row.gift-message-row .message-bubble {
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none;
+}
+.app-shell .message-row.gift-message-row .message-bubble:hover {
+  transform: none;
+  box-shadow: none;
+}
+.app-shell .message-row.gift-message-row .gift-chat-card {
+  width: 100%;
+  max-width: 100%;
+  min-height: 88px;
+  margin: 0 auto;
+  padding: 15px 16px;
+  justify-content: center;
+  border-radius: 18px;
+  text-align: left;
+}
+.app-shell .message-row.gift-message-row .message-bubble-meta {
+  justify-content: center;
+  margin-top: 7px;
+}
+.app-shell .message-row.gift-message-row .message-bubble .message-time {
+  text-align: center;
+}
+
+/* The menu is portaled to body, so chat scroll containers cannot clip it. */
+.message-action-menu.is-pointer-menu {
+  position: fixed;
+  z-index: 10060;
+  min-width: 184px;
+  padding: 6px;
+  border: 1px solid rgba(190, 202, 230, .2);
+  border-radius: 13px;
+  background: rgba(17, 23, 36, .97);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, .48), 0 2px 10px rgba(0, 0, 0, .2);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  transform-origin: top center;
+}
+.message-action-menu.is-pointer-menu button {
+  min-height: 38px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  font-size: 11px;
+}
+.message-action-menu.is-pointer-menu button + button { margin-top: 3px; }
+.message-action-menu.is-pointer-menu button.danger { color: #ff9daa; }
+.message-action-menu.is-pointer-menu button.danger:hover:not(:disabled) { background: rgba(255, 105, 128, .12); }
+
+@media (max-width: 600px) {
+  .app-shell .message-row.gift-message-row > .message-action-surface {
+    width: min(340px, 94%);
+    max-width: 94%;
+  }
+  .app-shell .message-row.gift-message-row .gift-chat-card {
+    min-height: 82px;
+    padding: 13px 12px;
+  }
+  .message-action-menu.is-pointer-menu {
+    min-width: 172px;
+  }
+}
