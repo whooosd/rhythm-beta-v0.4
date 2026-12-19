@@ -13,6 +13,7 @@ type UserSettings = {
   show_online_status: boolean;
   notifications_enabled: boolean;
   notification_sound_enabled: boolean;
+  new_year_effects_enabled: boolean;
 };
 
 const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -23,7 +24,23 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
   show_online_status: false,
   notifications_enabled: true,
   notification_sound_enabled: true,
+  new_year_effects_enabled: true,
 };
+
+const WINTER_SNOWFLAKES = Array.from({ length: 34 }, (_, index) => ({
+  id: index,
+  left: (index * 29 + 5) % 100,
+  duration: 11 + ((index * 7) % 11),
+  delay: -((index * 13) % 28),
+  size: 9 + ((index * 5) % 9),
+  drift: (index % 2 === 0 ? 1 : -1) * (10 + ((index * 11) % 34)),
+}));
+
+const WINTER_GARLAND_BULBS = [
+  '#ff6c75', '#ffd166', '#75d9a7', '#75baff', '#d89aff',
+  '#ffd166', '#ff6c75', '#75d9a7', '#75baff', '#d89aff',
+  '#ffd166', '#ff6c75', '#75d9a7', '#75baff', '#d89aff',
+];
 
 const THEME_OPTIONS: Array<{ value: UserSettings['theme']; label: string; note: string }> = [
   { value: 'dark', label: 'тёмная', note: 'глубокий графит' },
@@ -738,7 +755,7 @@ export default function App() {
     let active = true;
     void supabase
       .from('user_settings')
-      .select('theme, accent_color, message_font_size, message_radius, show_online_status, notifications_enabled, notification_sound_enabled')
+      .select('theme, accent_color, message_font_size, message_radius, show_online_status, notifications_enabled, notification_sound_enabled, new_year_effects_enabled')
       .eq('user_id', session.user.id)
       .maybeSingle()
       .then(({ data, error }) => {
@@ -3066,7 +3083,7 @@ export default function App() {
 
   // Main messenger.
   return (
-    <main className={`app-shell theme-${userSettings.theme} accent-${userSettings.accent_color}`} style={{ '--rhythm-message-font-size': `${userSettings.message_font_size}px`, '--rhythm-message-radius': `${userSettings.message_radius}px` } as CSSProperties}>
+    <main className={`app-shell theme-${userSettings.theme} accent-${userSettings.accent_color} ${userSettings.new_year_effects_enabled ? 'winter-enabled' : ''}`} style={{ '--rhythm-message-font-size': `${userSettings.message_font_size}px`, '--rhythm-message-radius': `${userSettings.message_radius}px` } as CSSProperties}>
       <div
         className={`workspace ${activePage === 'profile' ? 'profile-open' : ''} ${activePage === 'settings' ? 'settings-open' : ''} ${activePage === 'community' ? 'community-open' : ''} ${mobileChatOpen ? 'mobile-chat' : ''}`}
       >
@@ -3405,6 +3422,7 @@ export default function App() {
                 <div className="settings-page-heading"><span className="settings-page-kicker">RHYTHM</span><h1>настройки</h1><p>оформление, чаты, конфиденциальность и безопасность аккаунта</p><span className="settings-sync-state">{settingsBusy ? 'сохраняем изменения…' : 'настройки синхронизированы с аккаунтом'}</span></div>
                 <div className="settings-quick-nav" aria-label="разделы настроек">
                   <button type="button" onClick={() => document.getElementById('settings-customization')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>◈ кастомизация</button>
+                  <button type="button" onClick={() => document.getElementById('settings-new-year')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>❄ новый год</button>
                   <button type="button" onClick={() => document.getElementById('settings-chats')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>▤ настройки чатов</button>
                   <button type="button" onClick={() => document.getElementById('settings-privacy')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>◉ конфиденциальность</button>
                   <button type="button" onClick={() => document.getElementById('settings-notifications')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>♢ уведомления</button>
@@ -3629,6 +3647,32 @@ export default function App() {
                       <span className="appearance-live-pill">акцент</span>
                     </div>
                   </div>
+                </section>
+
+                <section id="settings-new-year" className="settings-section winter-settings-section">
+                  <div className="settings-section-heading">
+                    <div><strong>новогоднее оформление</strong><small>снег, сугробы и праздничная гирлянда</small></div>
+                    <span className="settings-section-icon">❄</span>
+                  </div>
+                  <div className="winter-settings-preview" aria-hidden="true">
+                    <span className="winter-preview-snow winter-preview-snow-one">✦</span>
+                    <span className="winter-preview-snow winter-preview-snow-two">❄</span>
+                    <svg className="winter-preview-tree" viewBox="0 0 72 94">
+                      <path d="M36 5 21 28h8L15 47h13L10 68h52L44 47h13L43 28h8L36 5Z" fill="#237e5b"/>
+                      <path d="M36 5 21 28h8L15 47h13L10 68h52L44 47h13L43 28h8L36 5Z" fill="none" stroke="#70c89b" strokeWidth="1.5"/>
+                      <path d="M32 68h8v15h-8z" fill="#8e5b3d"/>
+                      <path d="M24 34c8 5 13 5 23 1M19 52c10 5 23 6 34 1" fill="none" stroke="#f2d38b" strokeWidth="2.4" strokeLinecap="round"/>
+                      <circle cx="29" cy="35" r="2.6" fill="#ff6c75"/><circle cx="43" cy="38" r="2.6" fill="#75baff"/>
+                      <circle cx="22" cy="52" r="2.6" fill="#ffd166"/><circle cx="49" cy="54" r="2.6" fill="#d89aff"/>
+                      <path d="m36 0 2.2 4.5 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5-3.6-3.5 5-.7L36 0Z" fill="#ffd166"/>
+                    </svg>
+                    <span className="winter-preview-copy"><strong>зимняя атмосфера</strong><small>{userSettings.new_year_effects_enabled ? 'снег уже идёт в rhythm' : 'праздничные эффекты выключены'}</small></span>
+                  </div>
+                  <label className="settings-toggle">
+                    <span><strong>включить новогодние эффекты</strong><small>анимированный снег, снежные края, ёлка и мерцающие огни</small></span>
+                    <input type="checkbox" checked={userSettings.new_year_effects_enabled} onChange={(event) => void saveUserSetting('new_year_effects_enabled', event.target.checked)} />
+                  </label>
+                  <div className="settings-hint">настройка сохраняется в аккаунте и применяется на всех устройствах. выключи её здесь, чтобы полностью убрать праздничное оформление.</div>
                 </section>
 
                 <section id="settings-chats" className="settings-section">
@@ -4202,6 +4246,44 @@ export default function App() {
           )}
         </section>
       </div>
+
+      {userSettings.new_year_effects_enabled && (
+        <div className="winter-effects" aria-hidden="true">
+          <div className="winter-top-snow" />
+          <div className="winter-garland">
+            <svg className="winter-garland-wire" viewBox="0 0 1440 70" preserveAspectRatio="none">
+              <path d="M-20 7 C145 72 220 12 365 30 S595 68 730 28 S985 2 1110 33 S1315 64 1460 18" />
+            </svg>
+            <div className="winter-garland-lights">
+              {WINTER_GARLAND_BULBS.map((color, index) => (
+                <span key={index} className="winter-garland-bulb" style={{ left: `${3 + index * 6.7}%`, top: `${12 + Math.abs(Math.sin(index * 0.58)) * 27}px`, '--winter-bulb-color': color, animationDelay: `${index * -0.31}s` } as CSSProperties} />
+              ))}
+            </div>
+          </div>
+          {WINTER_SNOWFLAKES.map((flake) => (
+            <span
+              key={flake.id}
+              className={`winter-flake ${flake.id % 4 === 0 ? 'winter-flake-large' : ''}`}
+              style={{ left: `${flake.left}%`, fontSize: `${flake.size}px`, animationDuration: `${flake.duration}s`, animationDelay: `${flake.delay}s`, '--winter-flake-drift': `${flake.drift}px` } as CSSProperties}
+            >❄</span>
+          ))}
+          <div className="winter-snowbank winter-snowbank-back" />
+          <div className="winter-snowbank winter-snowbank-front" />
+          <div className="winter-tree">
+            <svg viewBox="0 0 88 124">
+              <path d="M44 5 26 31h9L18 53h13L11 78h66L57 53h13L53 31h9L44 5Z" fill="#176847" stroke="#69bd90" strokeWidth="1.6" strokeLinejoin="round"/>
+              <path d="M44 5 26 31h9L18 53h13L11 78h66L57 53h13L53 31h9L44 5Z" fill="url(#winter-tree-shade)" opacity=".55"/>
+              <path d="M38 78h12v21H38z" fill="#8d593b"/>
+              <path d="M29 37c9 6 20 7 31 2M22 59c13 7 29 7 44 1" fill="none" stroke="#e6c77e" strokeWidth="2.6" strokeLinecap="round"/>
+              <circle className="winter-tree-bulb bulb-red" cx="34" cy="38" r="3.1"/><circle className="winter-tree-bulb bulb-blue" cx="53" cy="43" r="3.1"/>
+              <circle className="winter-tree-bulb bulb-gold" cx="24" cy="59" r="3.1"/><circle className="winter-tree-bulb bulb-pink" cx="61" cy="60" r="3.1"/>
+              <circle className="winter-tree-bulb bulb-blue" cx="43" cy="71" r="3.1"/>
+              <path d="m44 0 2.7 5.4 6 .9-4.4 4.3 1 6.1-5.3-2.9-5.3 2.9 1-6.1-4.4-4.3 6-.9L44 0Z" fill="#ffd46e" stroke="#fff0b8" strokeWidth=".8"/>
+              <defs><linearGradient id="winter-tree-shade" x1="0" y1="0" x2="1" y2="1"><stop stopColor="#6be0a7" stopOpacity=".4"/><stop offset="1" stopColor="#061d16" stopOpacity=".3"/></linearGradient></defs>
+            </svg>
+          </div>
+        </div>
+      )}
 
       <CallCenter
         userId={session.user.id}

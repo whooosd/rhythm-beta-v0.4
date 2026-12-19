@@ -4123,3 +4123,240 @@ textarea:focus-visible {
   .app-shell .chat-header { padding: 9px 13px; }
   .app-shell .chat-header > .mobile-back { display: none; }
 }
+
+/* ============================================================
+   RHYTHM NEW YEAR MODE
+   Pure CSS animation: no timers, external images, or extra packages.
+   ============================================================ */
+.app-shell .winter-effects {
+  position: fixed;
+  z-index: 14;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: layout paint;
+}
+
+.app-shell .winter-top-snow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 17px;
+  opacity: .82;
+  background: linear-gradient(180deg, #ffffff 0%, #e8f5ff 46%, #dcecf7 76%, transparent 100%);
+  clip-path: polygon(0 0, 100% 0, 100% 74%, 93% 84%, 86% 68%, 79% 88%, 70% 69%, 61% 86%, 51% 67%, 43% 88%, 34% 70%, 25% 86%, 17% 69%, 9% 88%, 0 70%);
+  filter: drop-shadow(0 2px 4px #d9efff55);
+}
+
+.app-shell .winter-garland {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 68px;
+  opacity: .92;
+  filter: drop-shadow(0 2px 5px #0008);
+}
+
+.app-shell .winter-garland-wire {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.app-shell .winter-garland-wire path {
+  fill: none;
+  stroke: #d3b77b;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  opacity: .86;
+}
+
+.app-shell .winter-garland-bulb {
+  position: absolute;
+  width: 9px;
+  height: 13px;
+  border: 1px solid #ffffff9c;
+  border-radius: 50% 50% 48% 48%;
+  background: var(--winter-bulb-color, #ffd166);
+  box-shadow: 0 0 5px 2px var(--winter-bulb-color, #ffd166), 0 0 13px 3px color-mix(in srgb, var(--winter-bulb-color, #ffd166) 52%, transparent);
+  transform: translateX(-50%);
+  animation: winter-bulb-glow 2.8s ease-in-out infinite;
+}
+
+.app-shell .winter-flake {
+  position: absolute;
+  top: -28px;
+  display: block;
+  color: #f4fbff;
+  opacity: .52;
+  line-height: 1;
+  text-shadow: 0 0 8px #d8f0ffb0;
+  animation-name: winter-snowfall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.app-shell .winter-flake-large {
+  opacity: .7;
+  text-shadow: 0 0 12px #e6f7ff;
+}
+
+.app-shell .winter-snowbank {
+  position: absolute;
+  bottom: -31px;
+  height: 75px;
+  border-radius: 50% 50% 0 0 / 44% 56% 0 0;
+  pointer-events: none;
+}
+
+.app-shell .winter-snowbank-back {
+  left: -12%;
+  width: 76%;
+  opacity: .48;
+  background: linear-gradient(180deg, #f4fbff 0%, #dceefa 65%, #c5dceb 100%);
+  transform: rotate(-2deg);
+  filter: blur(1.5px);
+}
+
+.app-shell .winter-snowbank-front {
+  right: -15%;
+  width: 82%;
+  height: 57px;
+  opacity: .62;
+  background: linear-gradient(180deg, #ffffff 0%, #e5f3fb 70%, #d2e5f1 100%);
+  transform: rotate(1.2deg);
+  filter: blur(1px);
+}
+
+.app-shell .winter-tree {
+  position: absolute;
+  right: 18px;
+  bottom: 19px;
+  width: 73px;
+  height: 103px;
+  opacity: .68;
+  filter: drop-shadow(0 5px 10px #06120e66);
+  transform-origin: 50% 100%;
+  animation: winter-tree-sway 5.8s ease-in-out infinite;
+}
+
+.app-shell .winter-tree svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.app-shell .winter-tree-bulb {
+  stroke: #fff8e8;
+  stroke-width: .8;
+  animation: winter-tree-twinkle 1.8s ease-in-out infinite alternate;
+}
+
+.app-shell .winter-tree-bulb.bulb-red { fill: #ff727c; }
+.app-shell .winter-tree-bulb.bulb-blue { fill: #8bc8ff; animation-delay: .5s; }
+.app-shell .winter-tree-bulb.bulb-gold { fill: #ffd166; animation-delay: .9s; }
+.app-shell .winter-tree-bulb.bulb-pink { fill: #e7a4ff; animation-delay: .25s; }
+
+.app-shell .winter-settings-section {
+  overflow: hidden;
+}
+
+.app-shell .winter-settings-preview {
+  position: relative;
+  min-height: 102px;
+  margin: 0 0 15px;
+  padding: 17px 106px 16px 17px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid #b5dfff27;
+  border-radius: 15px;
+  background: radial-gradient(ellipse at 88% 10%, #85caff29, transparent 47%), linear-gradient(120deg, #122237, #17233a 62%, #22314a);
+}
+
+.app-shell .winter-preview-tree {
+  position: absolute;
+  right: 17px;
+  bottom: -4px;
+  width: 72px;
+  height: 96px;
+  filter: drop-shadow(0 4px 7px #07120d88);
+}
+
+.app-shell .winter-preview-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.app-shell .winter-preview-copy strong {
+  color: #f0f7ff;
+  font-size: 11px;
+}
+
+.app-shell .winter-preview-copy small {
+  color: #b7cbe0;
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.app-shell .winter-preview-snow {
+  position: absolute;
+  color: #eef8ff;
+  text-shadow: 0 0 9px #d7efff;
+}
+
+.app-shell .winter-preview-snow-one { top: 13px; left: 48%; font-size: 13px; }
+.app-shell .winter-preview-snow-two { top: 52px; left: 60%; font-size: 17px; opacity: .8; }
+
+@keyframes winter-snowfall {
+  0% { transform: translate3d(0, -8vh, 0) rotate(0deg); }
+  50% { transform: translate3d(var(--winter-flake-drift, 18px), 54vh, 0) rotate(170deg); }
+  100% { transform: translate3d(calc(var(--winter-flake-drift, 18px) * -.7), 112vh, 0) rotate(340deg); }
+}
+
+@keyframes winter-bulb-glow {
+  0%, 100% { opacity: .62; filter: brightness(.84); }
+  50% { opacity: 1; filter: brightness(1.35); }
+}
+
+@keyframes winter-tree-twinkle {
+  from { opacity: .58; filter: brightness(.82); }
+  to { opacity: 1; filter: brightness(1.45); }
+}
+
+@keyframes winter-tree-sway {
+  0%, 100% { transform: rotate(-1deg); }
+  50% { transform: rotate(1deg); }
+}
+
+@media (max-width: 760px) {
+  .app-shell .winter-garland { height: 49px; }
+  .app-shell .winter-garland-bulb { width: 7px; height: 10px; }
+  .app-shell .winter-flake { opacity: .42; }
+  .app-shell .winter-snowbank { height: 47px; bottom: -24px; }
+  .app-shell .winter-snowbank-front { height: 38px; }
+  .app-shell .winter-tree {
+    right: 9px;
+    bottom: calc(75px + env(safe-area-inset-bottom));
+    width: 47px;
+    height: 67px;
+    opacity: .48;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell .winter-flake,
+  .app-shell .winter-garland-bulb,
+  .app-shell .winter-tree,
+  .app-shell .winter-tree-bulb {
+    animation: none !important;
+  }
+  .app-shell .winter-flake { top: 34%; opacity: .2; }
+}
