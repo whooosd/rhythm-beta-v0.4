@@ -4142,11 +4142,11 @@ textarea:focus-visible {
   top: 0;
   left: 0;
   right: 0;
-  height: 17px;
-  opacity: .82;
-  background: linear-gradient(180deg, #ffffff 0%, #e8f5ff 46%, #dcecf7 76%, transparent 100%);
-  clip-path: polygon(0 0, 100% 0, 100% 74%, 93% 84%, 86% 68%, 79% 88%, 70% 69%, 61% 86%, 51% 67%, 43% 88%, 34% 70%, 25% 86%, 17% 69%, 9% 88%, 0 70%);
-  filter: drop-shadow(0 2px 4px #d9efff55);
+  height: 8px;
+  opacity: .38;
+  background: linear-gradient(180deg, #ffffff 0%, #e8f5ff 48%, #dcecf7 78%, transparent 100%);
+  clip-path: polygon(0 0, 100% 0, 100% 48%, 92% 60%, 84% 42%, 76% 62%, 68% 43%, 60% 62%, 52% 44%, 44% 62%, 36% 44%, 28% 62%, 20% 43%, 12% 61%, 0 45%);
+  filter: drop-shadow(0 1px 3px #d9efff44);
 }
 
 .app-shell .winter-garland {
@@ -4154,9 +4154,9 @@ textarea:focus-visible {
   top: 0;
   left: 0;
   width: 100%;
-  height: 68px;
-  opacity: .92;
-  filter: drop-shadow(0 2px 5px #0008);
+  height: 23px;
+  opacity: .94;
+  filter: drop-shadow(0 1px 3px #0007);
 }
 
 .app-shell .winter-garland-wire {
@@ -4169,22 +4169,36 @@ textarea:focus-visible {
 
 .app-shell .winter-garland-wire path {
   fill: none;
-  stroke: #d3b77b;
-  stroke-width: 2.2;
+  stroke: #d8bf88;
+  stroke-width: 1.55;
   stroke-linecap: round;
-  opacity: .86;
+  stroke-linejoin: round;
+  opacity: .92;
 }
 
 .app-shell .winter-garland-bulb {
   position: absolute;
-  width: 9px;
-  height: 13px;
-  border: 1px solid #ffffff9c;
+  width: 7px;
+  height: 9px;
+  border: 1px solid #ffffffb0;
   border-radius: 50% 50% 48% 48%;
   background: var(--winter-bulb-color, #ffd166);
-  box-shadow: 0 0 5px 2px var(--winter-bulb-color, #ffd166), 0 0 13px 3px color-mix(in srgb, var(--winter-bulb-color, #ffd166) 52%, transparent);
+  box-shadow: 0 0 4px 1.5px var(--winter-bulb-color, #ffd166), 0 0 9px 2px color-mix(in srgb, var(--winter-bulb-color, #ffd166) 48%, transparent);
   transform: translateX(-50%);
   animation: winter-bulb-glow 2.8s ease-in-out infinite;
+}
+
+.app-shell .winter-garland-bulb::before {
+  content: '';
+  position: absolute;
+  width: 3px;
+  height: 2px;
+  left: 50%;
+  top: -3px;
+  transform: translateX(-50%);
+  border-radius: 2px 2px 0 0;
+  background: #d7dce5;
+  opacity: .9;
 }
 
 .app-shell .winter-flake {
@@ -4208,29 +4222,31 @@ textarea:focus-visible {
 
 .app-shell .winter-snowbank {
   position: absolute;
-  bottom: -31px;
-  height: 75px;
-  border-radius: 50% 50% 0 0 / 44% 56% 0 0;
+  bottom: -25px;
+  height: 39px;
+  border-radius: 50% 50% 0 0 / 70% 70% 0 0;
   pointer-events: none;
+  z-index: 1;
 }
 
 .app-shell .winter-snowbank-back {
   left: -12%;
   width: 76%;
-  opacity: .48;
-  background: linear-gradient(180deg, #f4fbff 0%, #dceefa 65%, #c5dceb 100%);
-  transform: rotate(-2deg);
-  filter: blur(1.5px);
+  opacity: .31;
+  background: linear-gradient(180deg, #f4fbff 0%, #dceefa 68%, #c5dceb 100%);
+  transform: rotate(-1.1deg);
+  filter: blur(1.2px);
 }
 
 .app-shell .winter-snowbank-front {
   right: -15%;
   width: 82%;
-  height: 57px;
-  opacity: .62;
+  height: 34px;
+  bottom: -23px;
+  opacity: .4;
   background: linear-gradient(180deg, #ffffff 0%, #e5f3fb 70%, #d2e5f1 100%);
-  transform: rotate(1.2deg);
-  filter: blur(1px);
+  transform: rotate(.7deg);
+  filter: blur(.8px);
 }
 
 .app-shell .winter-tree {
@@ -4243,6 +4259,7 @@ textarea:focus-visible {
   filter: drop-shadow(0 5px 10px #06120e66);
   transform-origin: 50% 100%;
   animation: winter-tree-sway 5.8s ease-in-out infinite;
+  z-index: 2;
 }
 
 .app-shell .winter-tree svg {
@@ -4337,11 +4354,11 @@ textarea:focus-visible {
 }
 
 @media (max-width: 760px) {
-  .app-shell .winter-garland { height: 49px; }
-  .app-shell .winter-garland-bulb { width: 7px; height: 10px; }
+  .app-shell .winter-garland { height: 23px; }
+  .app-shell .winter-garland-bulb { width: 6px; height: 8px; }
   .app-shell .winter-flake { opacity: .42; }
-  .app-shell .winter-snowbank { height: 47px; bottom: -24px; }
-  .app-shell .winter-snowbank-front { height: 38px; }
+  .app-shell .winter-snowbank { height: 34px; bottom: -23px; }
+  .app-shell .winter-snowbank-front { height: 30px; bottom: -22px; }
   .app-shell .winter-tree {
     right: 9px;
     bottom: calc(75px + env(safe-area-inset-bottom));

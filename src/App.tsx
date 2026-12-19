@@ -4251,13 +4251,26 @@ export default function App() {
         <div className="winter-effects" aria-hidden="true">
           <div className="winter-top-snow" />
           <div className="winter-garland">
-            <svg className="winter-garland-wire" viewBox="0 0 1440 70" preserveAspectRatio="none">
-              <path d="M-20 7 C145 72 220 12 365 30 S595 68 730 28 S985 2 1110 33 S1315 64 1460 18" />
+            <svg className="winter-garland-wire" viewBox="0 0 1440 22" preserveAspectRatio="none">
+              <path d="M0 5 C120 5 180 17 360 17 C540 17 600 5 720 5 C840 5 900 17 1080 17 C1260 17 1320 5 1440 5" />
             </svg>
             <div className="winter-garland-lights">
-              {WINTER_GARLAND_BULBS.map((color, index) => (
-                <span key={index} className="winter-garland-bulb" style={{ left: `${3 + index * 6.7}%`, top: `${12 + Math.abs(Math.sin(index * 0.58)) * 27}px`, '--winter-bulb-color': color, animationDelay: `${index * -0.31}s` } as CSSProperties} />
-              ))}
+              {WINTER_GARLAND_BULBS.map((color, index) => {
+                const progress = index / (WINTER_GARLAND_BULBS.length - 1);
+                const wireY = 5 + 12 * (1 - Math.cos(progress * Math.PI * 4)) / 2;
+                return (
+                  <span
+                    key={index}
+                    className="winter-garland-bulb"
+                    style={{
+                      left: `${3 + index * 6.7}%`,
+                      top: `${wireY - 4.5}px`,
+                      '--winter-bulb-color': color,
+                      animationDelay: `${index * -0.31}s`,
+                    } as CSSProperties}
+                  />
+                );
+              })}
             </div>
           </div>
           {WINTER_SNOWFLAKES.map((flake) => (
