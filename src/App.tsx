@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { ChangeEvent, CSSProperties, FormEvent, KeyboardEvent } from 'react';
+import type { ChangeEvent, CSSProperties, FormEvent, KeyboardEvent, ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './utils/supabase';
 import './App.css';
@@ -213,9 +213,109 @@ function MessageReceipt({ summary }: { summary?: MessageReceiptSummary }) {
   );
 }
 
+type MessageActionSurfaceProps = {
+  children: ReactNode;
+  isPinned: boolean;
+  busy?: boolean;
+  canDelete: boolean;
+  className?: string;
+  onTogglePin: () => void;
+  onDelete: () => void;
+};
+
+function MessageActionSurface({
+  children,
+  isPinned,
+  busy = false,
+  canDelete,
+  className = '',
+  onTogglePin,
+  onDelete,
+}: MessageActionSurfaceProps) {
+  const [open, setOpen] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearOpenTimer = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const scheduleOpen = useCallback(() => {
+    clearOpenTimer();
+    timerRef.current = setTimeout(() => setOpen(true), 3000);
+  }, [clearOpenTimer]);
+
+  const closeMenu = useCallback(() => {
+    clearOpenTimer();
+    setOpen(false);
+  }, [clearOpenTimer]);
+
+  useEffect(() => () => clearOpenTimer(), [clearOpenTimer]);
+
+  return (
+    <div
+      className={`message-action-surface ${className}`.trim()}
+      onMouseEnter={scheduleOpen}
+      onMouseLeave={closeMenu}
+      onTouchStart={scheduleOpen}
+      onTouchMove={clearOpenTimer}
+      onTouchEnd={clearOpenTimer}
+      onTouchCancel={clearOpenTimer}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      {children}
+      {open && (
+        <div className="message-action-menu" role="menu" aria-label="действия с сообщением">
+          <button type="button" role="menuitem" disabled={busy} onClick={() => { closeMenu(); onTogglePin(); }}>
+            <span>{isPinned ? '⌁' : '⌖'}</span>{isPinned ? 'открепить' : 'закрепить'}
+          </button>
+          {canDelete && (
+            <button type="button" role="menuitem" className="danger" disabled={busy} onClick={() => { closeMenu(); onDelete(); }}>
+              <span>⌫</span>удалить
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function giftUpgradeCost(gift: ReceivedGift) {
+  return Math.max(1, Math.ceil(gift.gift_price * 0.5 * gift.level));
+}
+
  type AdminTarget = Profile & { role: string; is_banned: boolean; ban_reason?: string | null };
-type GiftCatalogItem = { id: string; name: string; icon: string; price: number };
-type ReceivedGift = { gift_id: string; gift_name: string; gift_icon: string; gift_price: number; message: string; sender_username: string; created_at: string };
+type GiftCatalogItem = {
+  id: string;
+  name: string;
+  icon: string;
+  price: number;
+  is_nft: boolean;
+  rarity: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+  is_limited: boolean;
+  max_supply: number | null;
+  issued_count: number;
+  max_level: number;
+  upgradeable: boolean;
+};
+type ReceivedGift = {
+  gift_id: string;
+  gift_name: string;
+  gift_icon: string;
+  gift_price: number;
+  message: string;
+  sender_username: string;
+  created_at: string;
+  level: number;
+  serial_number: number | null;
+  is_nft: boolean;
+  rarity: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+  upgradeable: boolean;
+  max_level: number;
+  is_limited: boolean;
+};
 type ChatFilter = 'all' | 'personal' | 'groups' | 'channels';
 
 type DeviceInfo = {
@@ -510,6 +610,7 @@ export default function App() {
   const [giftPickerOpen, setGiftPickerOpen] = useState(false);
   const [giftMessage, setGiftMessage] = useState('');
   const [giftBusy, setGiftBusy] = useState(false);
+  const [giftUpgradeBusyId, setGiftUpgradeBusyId] = useState<string | null>(null);
   const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
 
@@ -526,6 +627,7 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [pinnedMessages, setPinnedMessages] = useState<PinnedMessage[]>([]);
   const [pinBusyId, setPinBusyId] = useState<string | null>(null);
+  const [messageDeleteBusyId, setMessageDeleteBusyId] = useState<string | null>(null);
   const [sidebarGroups, setSidebarGroups] = useState<GroupSummary[]>([]);
   const [sidebarChannels, setSidebarChannels] = useState<ChannelSummary[]>([]);
   const [showAddChatMenu, setShowAddChatMenu] = useState(false);
@@ -849,19 +951,24 @@ export default function App() {
     if (!session || !deviceReady) return;
     const [{ data: balance, error: balanceError }, { data: catalog, error: catalogError }, { data: gifts, error: giftsError }] = await Promise.all([
       supabase.rpc('get_my_star_balance'),
-      supabase.from('gift_catalog').select('id, name, icon, price').eq('active', true).order('sort_order'),
+      supabase.from('gift_catalog')
+        .select('id, name, icon, price, is_nft, rarity, is_limited, max_supply, issued_count, max_level, upgradeable')
+        .eq('active', true)
+        .order('sort_order'),
       supabase.rpc('list_my_gifts'),
     ]);
     if (balanceError) setNotice(`не удалось загрузить звёзды: ${balanceError.message}`);
     else setStarBalance(Number(balance ?? 0));
-    if (catalogError) setNotice(`не удалось загрузить подарки: ${catalogError.message}`);
+    if (catalogError) setNotice(`не удалось загрузить каталог подарков: ${catalogError.message}`);
     else setGiftCatalog((catalog ?? []) as GiftCatalogItem[]);
-    if (giftsError) setNotice(`не удалось загрузить подарки профиля: ${giftsError.message}`);
+    if (giftsError) setNotice(`не удалось загрузить коллекцию подарков: ${giftsError.message}`);
     else setReceivedGifts((gifts ?? []) as ReceivedGift[]);
   }
 
   async function sendRhythmGift(giftId: string) {
     if (!session || !selectedChat || giftBusy) return;
+    const conversationId = selectedChat.id;
+    const recipientUsername = selectedChat.partner.username;
     setGiftBusy(true);
     const { error } = await supabase.rpc('send_rhythm_gift', {
       p_recipient_id: selectedChat.partner.id,
@@ -870,13 +977,40 @@ export default function App() {
     });
     setGiftBusy(false);
     if (error) {
-      setNotice(error.message.includes('not_enough_stars') ? 'не хватает звёзд для этого подарка' : `не удалось отправить подарок: ${error.message}`);
+      const message = error.message ?? '';
+      const friendly = message.includes('not_enough_stars')
+        ? 'не хватает звёзд для этого подарка'
+        : message.includes('gift_sold_out')
+          ? 'лимитированная серия уже закончилась'
+          : message.includes('conversation_not_found')
+            ? 'не удалось найти этот диалог. обнови список чатов и попробуй снова'
+            : `не удалось отправить подарок: ${message}`;
+      setNotice(friendly);
       return;
     }
     setGiftPickerOpen(false);
     setGiftMessage('');
+    await Promise.all([loadMessages(conversationId), loadChats(session.user.id), loadGiftData()]);
+    setNotice(`NFT-подарок отправлен пользователю @${recipientUsername}`);
+  }
+
+  async function upgradeReceivedGift(gift: ReceivedGift) {
+    if (!session || giftUpgradeBusyId) return;
+    setGiftUpgradeBusyId(gift.gift_id);
+    const { data, error } = await supabase.rpc('upgrade_rhythm_gift', { p_user_gift_id: gift.gift_id });
+    setGiftUpgradeBusyId(null);
+    if (error) {
+      const message = error.message ?? '';
+      setNotice(message.includes('not_enough_stars')
+        ? 'не хватает звёзд для улучшения'
+        : message.includes('gift_max_level')
+          ? 'у подарка уже максимальный уровень'
+          : `не удалось улучшить подарок: ${message}`);
+      return;
+    }
     await loadGiftData();
-    setNotice(`подарок отправлен пользователю @${selectedChat.partner.username}`);
+    const nextLevel = Number((data as { level?: number } | null)?.level ?? gift.level + 1);
+    setNotice(`подарок улучшен до ${nextLevel} уровня`);
   }
 
   async function grantStarsToTarget() {
@@ -2864,6 +2998,28 @@ export default function App() {
     setPinBusyId(null);
   }
 
+  async function deleteDirectMessage(message: Message) {
+    if (!session || !selectedChatId || messageDeleteBusyId) return;
+    if (message.sender_id !== session.user.id) return;
+    if (!window.confirm('удалить это сообщение у всех участников диалога?')) return;
+    setMessageDeleteBusyId(message.id);
+    const { error } = await supabase.from('messages')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', message.id)
+      .eq('conversation_id', selectedChatId)
+      .eq('sender_id', session.user.id)
+      .is('deleted_at', null);
+    if (error) {
+      setNotice(`не удалось удалить сообщение: ${error.message}`);
+    } else {
+      setMessages((current) => current.filter((item) => item.id !== message.id));
+      setPinnedMessages((current) => current.filter((item) => item.id !== message.id));
+      setNotice('сообщение удалено у участников диалога');
+      void loadPinnedMessages(selectedChatId);
+    }
+    setMessageDeleteBusyId(null);
+  }
+
   function openCommunity(target: CommunityTarget) {
     setCommunityTarget(target);
     setActivePage('community');
@@ -3406,11 +3562,30 @@ export default function App() {
                   <div className="settings-section-heading"><div><strong>мои подарки</strong><small>подарки, которые тебе отправили</small></div><span className="settings-section-icon">✦</span></div>
                   {receivedGifts.length ? (
                     <div className="profile-gifts-grid">
-                      {receivedGifts.map((gift) => (
-                        <div className="profile-gift-item" key={gift.gift_id} title={`${gift.gift_name} от @${gift.sender_username}`}>
-                          <strong>{gift.gift_icon}</strong><span>{gift.gift_name}</span><small>от @{gift.sender_username}</small>{gift.message && <small className="profile-gift-message">{gift.message}</small>}
-                        </div>
-                      ))}
+                      {receivedGifts.map((gift) => {
+                        const upgradeCost = giftUpgradeCost(gift);
+                        const canUpgrade = gift.is_nft && gift.upgradeable && gift.level < gift.max_level;
+                        return (
+                          <div className={`profile-gift-item rarity-${gift.rarity}`} key={gift.gift_id} title={`${gift.gift_name} от @${gift.sender_username}`}>
+                            {gift.is_nft && <span className="profile-gift-nft-badge">NFT</span>}
+                            <strong>{gift.gift_icon}</strong>
+                            <span>{gift.gift_name}</span>
+                            <small>от @{gift.sender_username}</small>
+                            <small className="profile-gift-serial">экземпляр #{gift.serial_number ?? '—'} · уровень {gift.level}/{gift.max_level}</small>
+                            {gift.message && <small className="profile-gift-message">{gift.message}</small>}
+                            {canUpgrade ? (
+                              <button
+                                type="button"
+                                className="profile-gift-upgrade"
+                                disabled={giftUpgradeBusyId === gift.gift_id || starBalance < upgradeCost}
+                                onClick={() => void upgradeReceivedGift(gift)}
+                              >
+                                {giftUpgradeBusyId === gift.gift_id ? 'улучшаем…' : `улучшить · ★ ${upgradeCost.toLocaleString('ru-RU')}`}
+                              </button>
+                            ) : <small className="profile-gift-maxed">{gift.level >= gift.max_level ? 'максимальный уровень' : 'коллекционный NFT'}</small>}
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : <p className="settings-hint">подарков пока нет. они появятся здесь, когда кто-нибудь отправит тебе подарок.</p>}
                 </section>
@@ -4099,21 +4274,25 @@ export default function App() {
                           key={message.id}
                           id={`rhythm-message-${message.id}`}
                         >
-                          <div
-                            className={`message-bubble ${pinnedMessages.some((item) => item.id === message.id) ? 'message-is-pinned' : ''}`}
-                            onDoubleClick={() => { if (pinBusyId !== message.id) void toggleMessagePin(message); }}
-                            title="двойное нажатие: закрепить или открепить"
+                          <MessageActionSurface
+                            isPinned={pinnedMessages.some((item) => item.id === message.id)}
+                            busy={pinBusyId === message.id || messageDeleteBusyId === message.id}
+                            canDelete={mine}
+                            onTogglePin={() => { if (pinBusyId !== message.id) void toggleMessagePin(message); }}
+                            onDelete={() => void deleteDirectMessage(message)}
                           >
-                            {message.message_type === 'text' ? (
-                              <p>{message.content}</p>
-                            ) : (
-                              <MessageAttachment message={message} />
-                            )}
-                            <div className="message-bubble-meta">
-                              <span className="message-time">{formatTime(message.created_at)}</span>
-                              {mine && <MessageReceipt summary={messageReceiptStatuses[message.id]} />}
+                            <div className={`message-bubble ${pinnedMessages.some((item) => item.id === message.id) ? 'message-is-pinned' : ''}`}>
+                              {message.message_type === 'text' ? (
+                                <p>{message.content}</p>
+                              ) : (
+                                <MessageAttachment message={message} />
+                              )}
+                              <div className="message-bubble-meta">
+                                <span className="message-time">{formatTime(message.created_at)}</span>
+                                {mine && <MessageReceipt summary={messageReceiptStatuses[message.id]} />}
+                              </div>
                             </div>
-                          </div>
+                          </MessageActionSurface>
                         </div>
                       );
                     })}
@@ -4163,7 +4342,7 @@ export default function App() {
                       placeholder="сообщение..."
                       rows={1}
                     />
-                    <button type="button" className="composer-tool-button gift-trigger" onClick={() => { setGiftPickerOpen((value) => !value); setEmojiPickerOpen(false); }} aria-label="отправить подарок">♔</button>
+                    <button type="button" className="composer-tool-button gift-trigger" onClick={() => { const nextOpen = !giftPickerOpen; setGiftPickerOpen(nextOpen); setEmojiPickerOpen(false); if (nextOpen) void loadGiftData(); }} aria-label="отправить подарок">♔</button>
                     <button type="button" className="composer-tool-button emoji-trigger" onClick={() => { setEmojiPickerOpen((value) => !value); setGiftPickerOpen(false); }} aria-label="эмодзи">☺</button>
                     <RecorderControls
                       conversationId={selectedChat.id}
@@ -4196,12 +4375,23 @@ export default function App() {
                       <input value={giftMessage} onChange={(event) => setGiftMessage(event.target.value)} maxLength={160} placeholder="подпись к подарку (необязательно)" />
                       <div className="gift-picker-grid">
                         {giftCatalog.map((gift) => (
-                          <button type="button" key={gift.id} disabled={giftBusy || starBalance < gift.price} onClick={() => void sendRhythmGift(gift.id)}>
-                            <strong>{gift.icon}</strong><span>{gift.name}</span><small>★ {gift.price}</small>
+                          <button
+                            type="button"
+                            key={gift.id}
+                            className={`gift-picker-card rarity-${gift.rarity} ${gift.is_limited ? 'is-limited' : ''}`}
+                            disabled={giftBusy || starBalance < gift.price || (gift.is_limited && gift.max_supply !== null && gift.issued_count >= gift.max_supply)}
+                            onClick={() => void sendRhythmGift(gift.id)}
+                          >
+                            {gift.is_nft && <em>NFT</em>}
+                            <strong>{gift.icon}</strong>
+                            <span>{gift.name}</span>
+                            <small>★ {gift.price.toLocaleString('ru-RU')}</small>
+                            {gift.is_limited && <small className="gift-edition-count">{gift.issued_count}/{gift.max_supply} выпущено</small>}
                           </button>
                         ))}
                       </div>
-                      <small className="settings-hint">звёзды отображаются в твоём профиле. пополнение бета-баланса выполняет владелец.</small>
+                      {!giftCatalog.length && <small className="settings-hint">загружаем каталог подарков…</small>}
+                      <small className="settings-hint">подарки становятся коллекционными NFT внутри Rhythm. улучшения оплачиваются звёздами.</small>
                     </div>
                   )}
                   <div className="composer-hint">
@@ -5548,6 +5738,7 @@ export function RhythmCommunity({
   const groupEndRef = useRef<HTMLDivElement>(null);
   const [groupPinnedMessages, setGroupPinnedMessages] = useState<PinnedMessage[]>([]);
   const [groupPinBusyId, setGroupPinBusyId] = useState<string | null>(null);
+  const [groupMessageDeleteBusyId, setGroupMessageDeleteBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
@@ -5741,6 +5932,27 @@ export function RhythmCommunity({
     if (error) setNotice(error.message);
     else await loadGroupPins(selectedGroup.id);
     setGroupPinBusyId(null);
+  }
+
+  async function deleteGroupMessage(message: GroupMessage) {
+    if (!selectedGroup || groupMessageDeleteBusyId || message.sender_id !== userId) return;
+    if (!window.confirm('удалить это сообщение у всех участников группы?')) return;
+    setGroupMessageDeleteBusyId(message.id);
+    const { error } = await supabase.from('messages')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', message.id)
+      .eq('conversation_id', selectedGroup.id)
+      .eq('sender_id', userId)
+      .is('deleted_at', null);
+    if (error) {
+      setNotice(`не удалось удалить сообщение: ${error.message}`);
+    } else {
+      setGroupMessages((current) => current.filter((item) => item.id !== message.id));
+      setGroupPinnedMessages((current) => current.filter((item) => item.id !== message.id));
+      setNotice('сообщение удалено у участников группы');
+      void loadGroupPins(selectedGroup.id);
+    }
+    setGroupMessageDeleteBusyId(null);
   }
 
   useEffect(() => {
@@ -6182,21 +6394,32 @@ export function RhythmCommunity({
                   </div>
                 )}
                 <div className="community-message-list">
-                  {groupMessages.map((message) => (
-                    <article
-                      className={`community-message ${message.sender_id === userId ? 'mine' : ''} ${groupPinnedMessages.some((item) => item.id === message.id) ? 'message-is-pinned' : ''}`}
-                      key={message.id}
-                      id={`rhythm-group-message-${message.id}`}
-                      onDoubleClick={() => { if (groupPinBusyId !== message.id) void toggleGroupPin(message); }}
-                      title="двойное нажатие: закрепить или открепить"
-                    >
-                      <div className="community-message-meta">
-                        {message.sender_id === userId ? 'ты' : 'участник'} · {formatDate(message.created_at)}
-                        {message.sender_id === userId && <MessageReceipt summary={groupReceiptStatuses[message.id]} />}
-                      </div>
-                      {message.message_type === 'text' ? <p>{message.content}</p> : <CommunityAttachment message={message} />}
-                    </article>
-                  ))}
+                  {groupMessages.map((message) => {
+                    const mine = message.sender_id === userId;
+                    const isPinned = groupPinnedMessages.some((item) => item.id === message.id);
+                    return (
+                      <MessageActionSurface
+                        key={message.id}
+                        className={`community-message-action-surface ${mine ? 'mine' : ''}`}
+                        isPinned={isPinned}
+                        busy={groupPinBusyId === message.id || groupMessageDeleteBusyId === message.id}
+                        canDelete={mine}
+                        onTogglePin={() => { if (groupPinBusyId !== message.id) void toggleGroupPin(message); }}
+                        onDelete={() => void deleteGroupMessage(message)}
+                      >
+                        <article
+                          className={`community-message ${mine ? 'mine' : ''} ${isPinned ? 'message-is-pinned' : ''}`}
+                          id={`rhythm-group-message-${message.id}`}
+                        >
+                          <div className="community-message-meta">
+                            {mine ? 'ты' : 'участник'} · {formatDate(message.created_at)}
+                            {mine && <MessageReceipt summary={groupReceiptStatuses[message.id]} />}
+                          </div>
+                          {message.message_type === 'text' ? <p>{message.content}</p> : <CommunityAttachment message={message} />}
+                        </article>
+                      </MessageActionSurface>
+                    );
+                  })}
                   {!groupMessages.length && <p className="community-muted centered">здесь пока нет сообщений. начни общение.</p>}
                   <div ref={groupEndRef} />
                 </div>

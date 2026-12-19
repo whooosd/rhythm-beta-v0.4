@@ -4613,3 +4613,160 @@ textarea:focus-visible {
     transition: none !important;
   }
 }
+
+/* Three-second message actions: hover on desktop, long-press on touch. */
+.message-row > .message-action-surface {
+  position: relative;
+  width: fit-content;
+  max-width: min(72%, 540px);
+  min-width: 0;
+}
+.message-action-surface .message-bubble {
+  width: fit-content;
+  max-width: 100%;
+}
+.message-action-menu {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  z-index: 80;
+  min-width: 154px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid #ffffff24;
+  border-radius: 12px;
+  background: #151b28f5;
+  box-shadow: 0 12px 34px #0008;
+  backdrop-filter: blur(18px);
+  animation: message-menu-enter .16s ease-out both;
+}
+.message-row.mine .message-action-menu { left: auto; right: 0; }
+.message-action-menu button {
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 0;
+  border-radius: 8px;
+  color: #e9edf8;
+  background: transparent;
+  font: inherit;
+  font-size: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+.message-action-menu button:hover:not(:disabled) { background: #ffffff12; }
+.message-action-menu button > span { width: 16px; color: #b9c3e2; font-size: 14px; text-align: center; }
+.message-action-menu button.danger { color: #ff9caa; }
+.message-action-menu button.danger > span { color: #ff8297; }
+.message-action-menu button:disabled { opacity: .45; cursor: wait; }
+@keyframes message-menu-enter {
+  from { opacity: 0; transform: translateY(-4px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.community-message-action-surface {
+  position: relative;
+  width: fit-content;
+  max-width: 80%;
+  align-self: flex-start;
+  min-width: 0;
+}
+.community-message-action-surface.mine { align-self: flex-end; }
+.community-message-action-surface .community-message {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0;
+}
+.community-message-action-surface .message-action-menu { top: calc(100% + 6px); }
+.community-message-action-surface.mine .message-action-menu { left: auto; right: 0; }
+
+/* NFT-style gifts and their upgrade controls. */
+.profile-gifts-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.profile-gift-item {
+  position: relative;
+  min-height: 210px;
+  justify-content: flex-start;
+  padding: 15px 10px 12px;
+  overflow: hidden;
+}
+.profile-gift-item::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: .45;
+  background: radial-gradient(circle at 50% 0%, var(--gift-rarity-glow, #a78bfa22), transparent 68%);
+}
+.profile-gift-item > * { position: relative; }
+.profile-gift-item.rarity-common { --gift-rarity-glow: #aab4c733; }
+.profile-gift-item.rarity-uncommon { --gift-rarity-glow: #57cc9a3b; }
+.profile-gift-item.rarity-rare { --gift-rarity-glow: #5aa8ff45; }
+.profile-gift-item.rarity-epic { --gift-rarity-glow: #b47aff55; }
+.profile-gift-item.rarity-legendary { --gift-rarity-glow: #f0bf5b66; border-color: #dcb45a66; }
+.profile-gift-item .profile-gift-nft-badge {
+  padding: 3px 6px;
+  border: 1px solid var(--rhythm-accent-border);
+  border-radius: 6px;
+  color: var(--rhythm-accent-strong);
+  background: #090d186b;
+  font-size: 7px;
+  font-weight: 900;
+  letter-spacing: 1px;
+}
+.profile-gift-item .profile-gift-serial { color: #d6c18e; font-size: 8px; }
+.profile-gift-item .profile-gift-upgrade {
+  width: 100%;
+  min-height: 31px;
+  margin-top: auto;
+  padding: 6px 7px;
+  border: 1px solid #e0bd695e;
+  border-radius: 8px;
+  color: #f5d991;
+  background: linear-gradient(100deg, #b7832b25, #f5d99112);
+  font-size: 8px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.profile-gift-item .profile-gift-upgrade:hover:not(:disabled) { background: #d6aa4a30; }
+.profile-gift-item .profile-gift-upgrade:disabled { opacity: .4; cursor: not-allowed; }
+.profile-gift-item .profile-gift-maxed { margin-top: auto; color: #a6b0c5; font-size: 8px; }
+
+.gift-picker-grid button.gift-picker-card {
+  position: relative;
+  min-height: 112px;
+  justify-content: center;
+  padding: 13px 7px 10px;
+  overflow: hidden;
+}
+.gift-picker-card > em {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 4px;
+  border: 1px solid #b7a5ff55;
+  border-radius: 4px;
+  color: #d8cbff;
+  background: #1c1538aa;
+  font-size: 6px;
+  font-style: normal;
+  font-weight: 900;
+  letter-spacing: .7px;
+}
+.gift-picker-card.rarity-uncommon { border-color: #57cc9a66; }
+.gift-picker-card.rarity-rare { border-color: #5aa8ff77; }
+.gift-picker-card.rarity-epic { border-color: #b47aff88; }
+.gift-picker-card.rarity-legendary { border-color: #e8bd5c99; background: linear-gradient(145deg, #8f6b2c35, #5a477f26); }
+.gift-picker-card .gift-edition-count { color: #f1d58d; font-size: 7px; }
+.gift-picker-card.is-limited { box-shadow: inset 0 0 18px #e9bd5b0c; }
+
+@media (max-width: 760px) {
+  .message-row > .message-action-surface { max-width: 90%; }
+  .community-message-action-surface { max-width: 90%; }
+  .message-action-menu { min-width: 148px; }
+  .profile-gifts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-gift-item { min-height: 205px; }
+}
