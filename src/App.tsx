@@ -738,6 +738,7 @@ export default function App() {
   const [showAddChatMenu, setShowAddChatMenu] = useState(false);
   const [showQuickMenu, setShowQuickMenu] = useState(false);
   const [showChatActionsMenu, setShowChatActionsMenu] = useState(false);
+  const [showPinnedMessagesInMenu, setShowPinnedMessagesInMenu] = useState(false);
   const [communityTarget, setCommunityTarget] = useState<CommunityTarget>({ section: 'groups' });
 
   // Personal blocks (never a platform-wide ban).
@@ -761,6 +762,7 @@ export default function App() {
     chats.find((chat) => chat.id === selectedChatId) ?? null;
   useEffect(() => {
     setShowChatActionsMenu(false);
+    setShowPinnedMessagesInMenu(false);
   }, [selectedChatId, activePage]);
   const directChatIdsKey = chats.map((chat) => chat.id).join('|');
   const selectedChatBlocked = Boolean(
@@ -4231,34 +4233,39 @@ export default function App() {
                 <button
                   className="mobile-back"
                   type="button"
-                  onClick={() => { setShowChatActionsMenu(false); setMobileChatOpen(false); }}
+                  onClick={() => { setShowChatActionsMenu(false); setShowPinnedMessagesInMenu(false); setMobileChatOpen(false); }}
                   aria-label="назад к чатам"
                 >
                   ←
                 </button>
-                <button
-                  className="chat-avatar-trigger"
-                  type="button"
-                  onClick={() => openPublicProfile(selectedChat.partner)}
-                  aria-label={`открыть профиль ${displayName(selectedChat.partner)}`}
-                  title={`профиль ${displayName(selectedChat.partner)}`}
-                >
-                  <Avatar profile={selectedChat.partner} online={onlineUserIds.includes(selectedChat.partner.id)} />
-                </button>
-                <div className="chat-header-info">
-                  <strong>{displayName(selectedChat.partner)}</strong>
-                  <span className={`chat-presence-line ${typingConversations[selectedChat.id] ? 'typing' : onlineUserIds.includes(selectedChat.partner.id) ? 'online' : 'offline'}`}>
-                    {typingConversations[selectedChat.id]
-                      ? 'печатает...'
-                      : onlineUserIds.includes(selectedChat.partner.id)
-                        ? 'в сети'
-                        : formatLastSeen(lastSeenByUser[selectedChat.partner.id])}
-                  </span>
+                <div className="chat-header-identity">
+                  <button
+                    className="chat-avatar-trigger"
+                    type="button"
+                    onClick={() => openPublicProfile(selectedChat.partner)}
+                    aria-label={`открыть профиль ${displayName(selectedChat.partner)}`}
+                    title={`профиль ${displayName(selectedChat.partner)}`}
+                  >
+                    <Avatar profile={selectedChat.partner} online={onlineUserIds.includes(selectedChat.partner.id)} />
+                  </button>
+                  <div className="chat-header-info">
+                    <strong>{displayName(selectedChat.partner)}</strong>
+                    <span className={`chat-presence-line ${typingConversations[selectedChat.id] ? 'typing' : onlineUserIds.includes(selectedChat.partner.id) ? 'online' : 'offline'}`}>
+                      {typingConversations[selectedChat.id]
+                        ? 'печатает...'
+                        : onlineUserIds.includes(selectedChat.partner.id)
+                          ? 'в сети'
+                          : formatLastSeen(lastSeenByUser[selectedChat.partner.id])}
+                    </span>
+                  </div>
                 </div>
                 <button
                   type="button"
                   className={`chat-actions-trigger ${showChatActionsMenu ? 'active' : ''}`}
-                  onClick={() => setShowChatActionsMenu((value) => !value)}
+                  onClick={() => {
+                    setShowChatActionsMenu((value) => !value);
+                    setShowPinnedMessagesInMenu(false);
+                  }}
                   aria-label={showChatActionsMenu ? 'закрыть действия чата' : 'действия чата'}
                   aria-expanded={showChatActionsMenu}
                   aria-haspopup="menu"
@@ -4271,10 +4278,61 @@ export default function App() {
                   className="chat-actions-scrim"
                   hidden={!showChatActionsMenu}
                   aria-label="закрыть меню действий чата"
-                  onClick={() => setShowChatActionsMenu(false)}
+                  onClick={() => { setShowChatActionsMenu(false); setShowPinnedMessagesInMenu(false); }}
                 />
                 <div className="chat-actions-menu" role="menu" aria-label="действия чата" hidden={!showChatActionsMenu}>
                   <div id="rhythm-call-actions" className="chat-call-actions" aria-label="звонки" />
+                  <div className="chat-actions-divider" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`chat-menu-item ${showPinnedMessagesInMenu ? 'expanded' : ''}`}
+                    aria-expanded={showPinnedMessagesInMenu}
+                    onClick={() => setShowPinnedMessagesInMenu((value) => !value)}
+                  >
+                    <span>⌖</span>
+                    <strong>закреплённые сообщения</strong>
+                    <small className="chat-menu-count">{pinnedMessages.length}</small>
+                    <span className="chat-menu-chevron">{showPinnedMessagesInMenu ? '⌃' : '⌄'}</span>
+                  </button>
+                  {showPinnedMessagesInMenu && (
+                    <div className="chat-pinned-menu-list" role="group" aria-label="список закреплённых сообщений">
+                      {pinnedMessages.length > 0 ? pinnedMessages.map((pinned) => {
+                        const pinnedLabel = pinned.message_type === 'text'
+                          ? pinned.content.trim().slice(0, 72) || 'пустое сообщение'
+                          : pinned.mime_type === 'image/gif'
+                            ? 'GIF'
+                            : pinned.message_type === 'voice'
+                              ? 'голосовое сообщение'
+                              : pinned.message_type === 'video_note'
+                                ? 'видеокружок'
+                                : pinned.message_type === 'image'
+                                  ? 'фотография'
+                                  : 'вложение';
+                        return (
+                          <button
+                            key={pinned.id}
+                            type="button"
+                            className="chat-pinned-menu-item"
+                            title="перейти к закреплённому сообщению"
+                            onClick={() => {
+                              setShowChatActionsMenu(false);
+                              setShowPinnedMessagesInMenu(false);
+                              window.setTimeout(() => {
+                                document.getElementById(`rhythm-message-${pinned.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }, 40);
+                            }}
+                          >
+                            <span className="chat-pinned-menu-icon">⌖</span>
+                            <span className="chat-pinned-menu-text">{pinnedLabel}</span>
+                            <span className="chat-pinned-menu-date">{new Date(pinned.pinned_at).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })}</span>
+                          </button>
+                        );
+                      }) : (
+                        <p className="chat-pinned-menu-empty">пока нет закреплённых сообщений</p>
+                      )}
+                    </div>
+                  )}
                   <div className="chat-actions-divider" />
                   <input
                     ref={wallpaperInputRef}
@@ -4337,33 +4395,6 @@ export default function App() {
                   </button>
                 </div>
               </header>
-
-              {pinnedMessages.length > 0 && (
-                <div className="pinned-messages-bar">
-                  <div className="pinned-bar-label"><span>⌖</span> закреплённые сообщения</div>
-                  <div className="pinned-bar-items">
-                    {pinnedMessages.map((pinned) => (
-                      <button
-                        key={pinned.id}
-                        type="button"
-                        className="pinned-message-chip"
-                        onClick={() => document.getElementById(`rhythm-message-${pinned.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-                        title="перейти к сообщению"
-                      >
-                        {pinned.message_type === 'text'
-                          ? pinned.content.slice(0, 64)
-                          : pinned.mime_type === 'image/gif'
-                            ? 'GIF'
-                            : pinned.message_type === 'voice'
-                              ? 'голосовое сообщение'
-                              : pinned.message_type === 'video_note'
-                                ? 'видеокружок'
-                                : 'вложение'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               <div
                 className={`messages-area ${chatWallpaper?.imageUrl ? 'has-chat-wallpaper' : ''}`}
